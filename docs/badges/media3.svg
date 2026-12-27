@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="110" height="24" viewBox="0 0 110 24" role="img" aria-label="audio: Media3">
+  <rect x="0.5" y="0.5" width="109" height="23" rx="5.5" fill="#1A1518" stroke="#352D32"/>
+  <path d="M50 1h54a5 5 0 0 1 5 5v12a5 5 0 0 1-5 5H50V1z" fill="#2E272B"/>
+  <g font-family="system-ui,-apple-system,'Segoe UI',Roboto,sans-serif" font-size="11.5" font-weight="600" text-anchor="middle">
+    <text x="25" y="16" fill="#B8AEB4">audio</text>
+    <text x="79.5" y="16" fill="#F3E9EC">Media3</text>
+  </g>
+</svg>

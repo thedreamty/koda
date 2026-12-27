@@ -1,21 +1,17 @@
 <p align="center">
-  <img src="docs/koda-banner.svg" alt="Koda" width="100%" />
+  <img src="docs/koda-hero.png" alt="Koda" width="100%" />
 </p>
 
 <p align="center">
   <a href="https://github.com/thedreamty/koda/releases/latest">
-    <img src="https://img.shields.io/github/v/release/thedreamty/koda?style=flat-square&color=FF2E63&labelColor=161114&label=release" alt="Latest release" />
+    <img src="docs/badges/release.svg" height="24" alt="release: v1.0.0" />
   </a>
-  <a href="https://github.com/thedreamty/koda/releases">
-    <img src="https://img.shields.io/github/downloads/thedreamty/koda/total?style=flat-square&color=FF5C87&labelColor=161114&label=downloads" alt="Downloads" />
-  </a>
-  <a href="https://github.com/thedreamty/koda/stargazers">
-    <img src="https://img.shields.io/github/stars/thedreamty/koda?style=flat-square&color=E6B7C2&labelColor=161114&label=stars" alt="Stars" />
-  </a>
-  <img src="https://img.shields.io/badge/Android-8.0%2B%20(API%2026)-2EE6A6?style=flat-square&labelColor=161114" alt="Android 8.0+" />
-  <img src="https://img.shields.io/badge/Kotlin-2.1-8B5CF6?style=flat-square&labelColor=161114" alt="Kotlin 2.1" />
+  <img src="docs/badges/android.svg" height="24" alt="android: 8.0+ (API 26)" />
+  <img src="docs/badges/kotlin.svg" height="24" alt="kotlin: 2.1" />
+  <img src="docs/badges/compose.svg" height="24" alt="ui: Material 3" />
+  <img src="docs/badges/media3.svg" height="24" alt="audio: Media3" />
   <a href="LICENSE">
-    <img src="https://img.shields.io/github/license/thedreamty/koda?style=flat-square&color=F5F5F7&labelColor=161114&label=license" alt="MIT License" />
+    <img src="docs/badges/license.svg" height="24" alt="license: MIT" />
   </a>
 </p>
 
