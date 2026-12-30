@@ -1,8 +1,12 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="94" height="24" viewBox="0 0 94 24" role="img" aria-label="kotlin: 2.1">
-  <rect x="0.5" y="0.5" width="93" height="23" rx="5.5" fill="#1A1518" stroke="#352D32"/>
-  <path d="M52 1h36a5 5 0 0 1 5 5v12a5 5 0 0 1-5 5H52V1z" fill="#7C5CE6"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="114" height="24" viewBox="0 0 114 24" role="img" aria-label="kotlin: 2.1">
+  <rect x="0.5" y="0.5" width="113" height="23" rx="5.5" fill="#1A1518" stroke="#352D32"/>
+  <path d="M70 1h38a5 5 0 0 1 5 5v12a5 5 0 0 1-5 5H70V1z" fill="#7C5CE6"/>
+  <!-- Official Kotlin logo (Simple Icons) -->
+  <g transform="translate(10 6.5) scale(0.4583)">
+    <path fill="#9D83FF" d="M24 24H0V0h24L12 12Z"/>
+  </g>
   <g font-family="system-ui,-apple-system,'Segoe UI',Roboto,sans-serif" font-size="11.5" font-weight="600" text-anchor="middle">
-    <text x="26" y="16" fill="#D8CFD4">kotlin</text>
-    <text x="72.5" y="16" fill="#FFFFFF">2.1</text>
+    <text x="45" y="16" fill="#D8CFD4">kotlin</text>
+    <text x="92" y="16" fill="#FFFFFF">2.1</text>
   </g>
 </svg>

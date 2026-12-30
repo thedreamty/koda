@@ -64,4 +64,9 @@
     <string name="favorites_empty_body">Нажмите сердечко на любом треке, чтобы сохранить его здесь.</string>
     <string name="added_play_next_toast">Добавлено следующим</string>
     <string name="added_queue_toast">Добавлено в очередь</string>
+    <string name="top100_title">Топ 100</string>
+    <string name="top100_empty_title">Пока нет прослушиваний</string>
+    <string name="top100_empty_body">Треки, которые вы слушаете, появятся здесь по числу прослушиваний.</string>
+    <string name="plays_short">%1$d×</string>
+    <string name="queued_all_toast">В очередь добавлено: %1$d</string>
 </resources>

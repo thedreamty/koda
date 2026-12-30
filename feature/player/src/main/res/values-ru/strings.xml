@@ -37,6 +37,7 @@
     <string name="lyrics_loading">Ищу текст песни</string>
     <string name="lyrics_not_found">Текст для этого трека не найден</string>
     <string name="lyrics_retry">Повторить</string>
+    <string name="lyrics_refresh">Обновить текст</string>
     <string name="lyrics_full">Весь текст</string>
     <string name="lyrics_focus">Фокус</string>
     <string name="info_size">Размер</string>
@@ -47,6 +48,7 @@
     <string name="info_lyrics_yes">Есть</string>
     <string name="info_lyrics_no">Нет</string>
     <string name="open_artist">К артисту</string>
+    <string name="select_artist_title">Исполнители</string>
     <string name="refresh_cover">Обновить обложку</string>
     <string name="cover_updated">Обложка обновлена</string>
     <string name="cover_not_found">Не удалось найти другую обложку</string>

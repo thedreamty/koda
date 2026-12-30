@@ -64,4 +64,9 @@
     <string name="favorites_empty_body">Tap the heart icon on any track to save it here.</string>
     <string name="added_play_next_toast">Will play next</string>
     <string name="added_queue_toast">Added to queue</string>
+    <string name="top100_title">Top 100</string>
+    <string name="top100_empty_title">No listening history yet</string>
+    <string name="top100_empty_body">Tracks you listen to will appear here ranked by play count.</string>
+    <string name="plays_short">%1$d×</string>
+    <string name="queued_all_toast">Added %1$d tracks to queue</string>
 </resources>

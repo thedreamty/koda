@@ -45,4 +45,20 @@
     <string name="playlist_tracks_added_toast">Добавлено треков: %1$d</string>
     <string name="playlist_queued_all_toast">В очередь добавлено: %1$d</string>
     <string name="playlist_all_already_in">Все треки из медиатеки уже в плейлисте</string>
+    <string name="refresh_all_covers">Обновить обложки</string>
+    <string name="refresh_covers_progress">Обложки: %1$d из %2$d</string>
+    <string name="refresh_covers_done">Обновлено обложек: %1$d</string>
+    <string name="refresh_covers_none_missing">У всех треков уже есть обложки</string>
+    <string name="refresh_covers_not_found">Новые обложки не найдены</string>
+    <string name="refresh_covers_stop">Остановить</string>
+    <string name="library_tab_title">Библиотека</string>
+    <string name="liked_card_title">Любимые</string>
+    <string name="sort_date_added">По дате</string>
+    <string name="sort_name">По названию</string>
+    <string name="sort_track_count">По трекам</string>
+    <string name="library_search_hint">Поиск по плейлистам</string>
+    <string name="view_grid">Сетка</string>
+    <string name="view_list">Список</string>
+    <string name="top100_card_title">Топ 100</string>
+    <string name="top100_card_sub">Ваши хиты</string>
 </resources>

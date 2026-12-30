@@ -5,9 +5,12 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -16,6 +19,8 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -23,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ImageSearch
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -44,8 +50,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.SubcomposeAsyncImage
+import dev.koda.core.model.CoverArtCandidate
 import dev.koda.core.model.Track
 import java.io.ByteArrayOutputStream
 import kotlin.math.max
@@ -99,7 +107,13 @@ fun TrackEditorSheet(
     onPickCoverFromGallery: () -> Unit,
     onSearchCoverOnline: (title: String, artist: String) -> Unit,
     onSave: (title: String, artist: String, album: String) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    coverCandidates: List<CoverArtCandidate> = emptyList(),
+    selectedCoverUrl: String? = null,
+    coverStatusIsError: Boolean = false,
+    isDownloadingCoverCandidate: Boolean = false,
+    onSelectCoverCandidate: ((CoverArtCandidate) -> Unit)? = null,
+    onReplaceAudioClick: (() -> Unit)? = null
 ) {
     var title by remember(track.id) { mutableStateOf(track.title) }
     var artist by remember(track.id) { mutableStateOf(track.artist) }
@@ -203,8 +217,100 @@ fun TrackEditorSheet(
                 Text(
                     text = coverStatusMessage,
                     style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary
+                    color = if (coverStatusIsError) MaterialTheme.colorScheme.error
+                    else MaterialTheme.colorScheme.primary
                 )
+            }
+
+            if (coverCandidates.size > 1 && onSelectCoverCandidate != null) {
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(vertical = 2.dp)
+                ) {
+                    items(
+                        items = coverCandidates,
+                        key = { it.coverUrl },
+                        contentType = { "cover_candidate" }
+                    ) { candidate ->
+                        val isSelected = candidate.coverUrl == selectedCoverUrl
+                        Column(
+                            modifier = Modifier
+                                .width(76.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable(enabled = !isDownloadingCoverCandidate) {
+                                    onSelectCoverCandidate(candidate)
+                                },
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(76.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(containerColor)
+                                    .then(
+                                        if (isSelected) {
+                                            Modifier.border(
+                                                width = 2.dp,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                shape = RoundedCornerShape(12.dp)
+                                            )
+                                        } else {
+                                            Modifier
+                                        }
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                SubcomposeAsyncImage(
+                                    model = candidate.previewUrl,
+                                    contentDescription = candidate.album ?: candidate.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.size(76.dp),
+                                    error = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.MusicNote,
+                                            contentDescription = null,
+                                            tint = iconTint
+                                        )
+                                    }
+                                )
+                                if (isSelected && isDownloadingCoverCandidate) {
+                                    Box(
+                                        modifier = Modifier
+                                            .matchParentSize()
+                                            .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.45f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        CircularProgressIndicator(
+                                            color = MaterialTheme.colorScheme.onPrimary,
+                                            modifier = Modifier.size(20.dp),
+                                            strokeWidth = 2.dp
+                                        )
+                                    }
+                                }
+                            }
+                            Text(
+                                text = candidate.album ?: candidate.source,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (onReplaceAudioClick != null) {
+                OutlinedButton(
+                    onClick = onReplaceAudioClick,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Rounded.SwapHoriz, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(stringResource(R.string.editor_replace_audio))
+                }
             }
 
             OutlinedTextField(

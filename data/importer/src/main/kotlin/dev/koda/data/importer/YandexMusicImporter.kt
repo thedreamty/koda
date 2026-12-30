@@ -3,13 +3,17 @@ package dev.koda.data.importer
 import dev.koda.core.model.ImportService
 import dev.koda.core.model.ImportedPlaylistDraft
 import dev.koda.core.model.ImportedTrackDraft
+import dev.koda.core.model.OnlineSearchResult
 import dev.koda.core.model.RemoteServicePlaylist
 import dev.koda.core.model.YandexDeviceCode
+import dev.koda.data.library.SettingsRepository
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
@@ -19,8 +23,17 @@ import kotlinx.serialization.json.longOrNull
 import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.net.URLEncoder
+import java.security.MessageDigest
 import javax.inject.Inject
 import javax.inject.Singleton
+
+data class YandexDownloadInfo(
+    val codec: String,
+    val bitrateInKbps: Int,
+    val downloadInfoUrl: String,
+    val preview: Boolean = false
+)
 
 sealed class YandexResourceRef {
     data class UserPlaylist(val owner: String, val kind: String, val host: String) : YandexResourceRef()
@@ -281,11 +294,99 @@ object YandexMusicParser {
         val normalized = uri.replace("%%", "400x400")
         return if (normalized.startsWith("http")) normalized else "https://$normalized"
     }
+
+    fun parseSearchTracks(rawBody: String): List<OnlineSearchResult> {
+        return try {
+            val root = json.parseToJsonElement(rawBody).jsonObject
+            val results = root["result"]?.jsonObject
+                ?.get("tracks")?.jsonObject
+                ?.get("results") as? JsonArray
+                ?: return emptyList()
+            results.mapNotNull { el ->
+                val obj = el as? JsonObject ?: return@mapNotNull null
+                val available = obj["available"]?.jsonPrimitive?.booleanOrNull ?: true
+                if (!available) return@mapNotNull null
+                val id = obj["id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                    ?: return@mapNotNull null
+                val baseTitle = obj["title"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                if (baseTitle.isEmpty()) return@mapNotNull null
+                val version = obj["version"]?.jsonPrimitive?.contentOrNull?.trim()
+                val title = if (!version.isNullOrEmpty() && !baseTitle.contains(version, ignoreCase = true)) {
+                    "$baseTitle ($version)"
+                } else {
+                    baseTitle
+                }
+                val artist = (obj["artists"] as? JsonArray)
+                    ?.mapNotNull { it.jsonObject["name"]?.jsonPrimitive?.contentOrNull?.trim() }
+                    ?.filter { it.isNotEmpty() }
+                    ?.joinToString(", ")
+                    .orEmpty()
+                val durationMs = obj["durationMs"]?.jsonPrimitive?.longOrNull ?: 0L
+                val cover = extractCoverUrl(obj)
+                OnlineSearchResult(
+                    id = "ym_$id",
+                    videoUrl = "${YandexMusicImportProvider.TRACK_SCHEME_PREFIX}$id",
+                    title = title,
+                    artist = artist,
+                    durationMs = durationMs,
+                    thumbnailUrl = cover,
+                    sourceLabel = "Yandex Music"
+                )
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun parseDownloadInfoList(rawBody: String): List<YandexDownloadInfo> {
+        return try {
+            val root = json.parseToJsonElement(rawBody).jsonObject
+            val arr = root["result"] as? JsonArray ?: return emptyList()
+            arr.mapNotNull { el ->
+                val obj = el as? JsonObject ?: return@mapNotNull null
+                val preview = obj["preview"]?.jsonPrimitive?.booleanOrNull ?: false
+                if (preview) return@mapNotNull null
+                val url = obj["downloadInfoUrl"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                    ?: return@mapNotNull null
+                val codec = obj["codec"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty().ifBlank { "mp3" }
+                val bitrate = obj["bitrateInKbps"]?.jsonPrimitive?.intOrNull ?: 0
+                YandexDownloadInfo(
+                    codec = codec,
+                    bitrateInKbps = bitrate,
+                    downloadInfoUrl = url,
+                    preview = false
+                )
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun parseDownloadXmlAndSign(xmlBody: String): String? {
+        fun tag(name: String): String? =
+            Regex("""<$name>([^<]+)</$name>""", RegexOption.IGNORE_CASE)
+                .find(xmlBody)
+                ?.groupValues
+                ?.getOrNull(1)
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+
+        val host = tag("host") ?: return null
+        val path = tag("path") ?: return null
+        val ts = tag("ts") ?: return null
+        val s = tag("s") ?: return null
+        val signInput = "XGRlBW9FXlekgbPrRHuSiA${path.removePrefix("/")}$s"
+        val sign = MessageDigest.getInstance("MD5")
+            .digest(signInput.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        return "https://$host/get-mp3/$sign/$ts$path"
+    }
 }
 
 @Singleton
 class YandexMusicImportProvider @Inject constructor(
-    private val httpClient: OkHttpClient
+    private val httpClient: OkHttpClient,
+    private val settingsRepository: SettingsRepository
 ) : ServiceImportProvider {
     override val service: ImportService = ImportService.YANDEX_MUSIC
 
@@ -632,5 +733,112 @@ class YandexMusicImportProvider @Inject constructor(
         } catch (e: Exception) {
             Result.success(null)
         }
+    }
+
+    suspend fun searchCatalog(query: String, limit: Int = 15): List<OnlineSearchResult> =
+        withContext(Dispatchers.IO) {
+            val token = settingsRepository.serviceAuth.first().yandexToken.trim()
+            val trimmed = query.trim()
+            if (token.isEmpty() || trimmed.isEmpty()) return@withContext emptyList()
+            val encoded = URLEncoder.encode(trimmed, "UTF-8")
+            val req = Request.Builder()
+                .url("https://api.music.yandex.net/search?type=track&page=0&text=$encoded")
+                .header("Accept", "application/json")
+                .header("Authorization", "OAuth $token")
+                .header("User-Agent", "Yandex-Music-API")
+                .build()
+            runCatching {
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) emptyList()
+                    else YandexMusicParser.parseSearchTracks(resp.body?.string().orEmpty()).take(limit)
+                }
+            }.getOrDefault(emptyList())
+        }
+
+    suspend fun resolveDirectTrack(
+        trackId: String,
+        title: String,
+        artist: String,
+        coverUrl: String?,
+        highQuality: Boolean
+    ): ResolvedAudioCandidate? = withContext(Dispatchers.IO) {
+        val token = settingsRepository.serviceAuth.first().yandexToken.trim()
+        if (token.isEmpty() || trackId.isBlank()) return@withContext null
+        val infoList = runCatching {
+            val req = Request.Builder()
+                .url("https://api.music.yandex.net/tracks/$trackId/download-info")
+                .header("Accept", "application/json")
+                .header("Authorization", "OAuth $token")
+                .header("User-Agent", "Yandex-Music-API")
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) emptyList()
+                else YandexMusicParser.parseDownloadInfoList(resp.body?.string().orEmpty())
+            }
+        }.getOrDefault(emptyList())
+        if (infoList.isEmpty()) return@withContext null
+
+        val mp3Pool = infoList.filter { it.codec.equals("mp3", ignoreCase = true) }
+        val pool = mp3Pool.ifEmpty { infoList }
+        val chosen = if (highQuality) {
+            pool.maxByOrNull { it.bitrateInKbps }
+        } else {
+            val standard = pool.filter { it.bitrateInKbps in 1..192 }
+            standard.maxByOrNull { it.bitrateInKbps } ?: pool.minByOrNull { it.bitrateInKbps }
+        } ?: return@withContext null
+
+        val xmlBody = runCatching {
+            val xmlReq = Request.Builder()
+                .url(chosen.downloadInfoUrl)
+                .header("Authorization", "OAuth $token")
+                .header("User-Agent", "Yandex-Music-API")
+                .build()
+            httpClient.newCall(xmlReq).execute().use { resp ->
+                if (!resp.isSuccessful) null else resp.body?.string()
+            }
+        }.getOrNull() ?: return@withContext null
+
+        val signedUrl = YandexMusicParser.parseDownloadXmlAndSign(xmlBody) ?: return@withContext null
+        ResolvedAudioCandidate(
+            title = title,
+            artist = artist,
+            downloadUrl = signedUrl,
+            coverUrl = coverUrl,
+            extension = chosen.codec.lowercase().ifBlank { "mp3" },
+            sourceName = "Yandex Music",
+            confidence = 1.0f,
+            isHls = false
+        )
+    }
+
+    suspend fun searchDirectAudioCandidate(
+        title: String,
+        artist: String,
+        durationMs: Long?,
+        highQuality: Boolean
+    ): ResolvedAudioCandidate? = withContext(Dispatchers.IO) {
+        val token = settingsRepository.serviceAuth.first().yandexToken.trim()
+        if (token.isEmpty()) return@withContext null
+        val queries = SearchQuerySanitizer.buildQueryCascade(title, artist).take(2)
+        for (q in queries) {
+            val results = searchCatalog(q, limit = 15)
+            val best = YouTubeMatchScorer.pickBestMatch(results, title, artist, durationMs)
+            if (best != null) {
+                val trackId = best.videoUrl.removePrefix(TRACK_SCHEME_PREFIX)
+                val resolved = resolveDirectTrack(
+                    trackId = trackId,
+                    title = title.ifBlank { best.title },
+                    artist = artist.ifBlank { best.artist },
+                    coverUrl = best.thumbnailUrl,
+                    highQuality = highQuality
+                )
+                if (resolved != null) return@withContext resolved
+            }
+        }
+        null
+    }
+
+    companion object {
+        const val TRACK_SCHEME_PREFIX = "yandex://track/"
     }
 }

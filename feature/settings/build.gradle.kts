@@ -33,6 +33,7 @@ dependencies {
     api(projects.core.designsystem)
     api(projects.core.playback)
     api(projects.data.library)
+    implementation(projects.data.importer)
 
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)

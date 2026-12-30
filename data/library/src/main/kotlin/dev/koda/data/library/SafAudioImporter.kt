@@ -18,6 +18,14 @@ import java.security.MessageDigest
 import javax.inject.Inject
 import javax.inject.Singleton
 
+data class AudioFileTechInfo(
+    val durationMs: Long,
+    val fileName: String?,
+    val mimeType: String?,
+    val bitrateKbps: Int?,
+    val sampleRateHz: Int?
+)
+
 @Singleton
 class SafAudioImporter @Inject constructor(
     @ApplicationContext private val context: Context
@@ -51,26 +59,48 @@ class SafAudioImporter @Inject constructor(
         fallbackDurationMs: Long?,
         coverBytes: ByteArray?,
         lyrics: String? = null,
-        folderName: String = "Koda"
+        folderName: String = "Koda",
+        persistCoverLocally: Boolean = true,
+        remoteArtworkUrl: String? = null
     ): TrackEntity? = withContext(Dispatchers.IO) {
         val retriever = MediaMetadataRetriever()
         try {
-            retriever.setDataSource(context, uri)
-            val fileName = DocumentFile.fromSingleUri(context, uri)?.name
-            val retrievedDuration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-                ?.toLongOrNull() ?: 0L
-            val mimeType = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_MIMETYPE)
-                ?: context.contentResolver.getType(uri)
-            val bitrateKbps = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)
-                ?.toIntOrNull()
-                ?.let { it / 1000 }
-            val sampleRateHz = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_SAMPLERATE)?.toIntOrNull()
-            } else {
-                null
+            val fileName = runCatching { DocumentFile.fromSingleUri(context, uri)?.name }.getOrNull()
+            var retrievedDuration = 0L
+            var mimeType: String? = null
+            var bitrateKbps: Int? = null
+            var sampleRateHz: Int? = null
+            var embeddedPic: ByteArray? = null
+
+            runCatching {
+                retriever.setDataSource(context, uri)
+                retrievedDuration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                    ?.toLongOrNull() ?: 0L
+                mimeType = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_MIMETYPE)
+                bitrateKbps = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)
+                    ?.toIntOrNull()
+                    ?.let { it / 1000 }
+                sampleRateHz = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_SAMPLERATE)?.toIntOrNull()
+                } else {
+                    null
+                }
+                if (coverBytes == null || coverBytes.isEmpty()) {
+                    embeddedPic = retriever.embeddedPicture
+                }
             }
-            val artBytes = coverBytes?.takeIf { it.isNotEmpty() } ?: retriever.embeddedPicture
-            val artworkUri = saveEmbeddedArt(uri.toString(), artBytes)
+            if (mimeType.isNullOrBlank()) {
+                mimeType = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+            }
+
+            val artworkUri = if (persistCoverLocally) {
+                val artBytes = coverBytes?.takeIf { it.isNotEmpty() } ?: embeddedPic
+                saveEmbeddedArt(uri.toString(), artBytes, persistent = true)
+                    ?: remoteArtworkUrl?.takeIf { it.isNotBlank() }
+            } else {
+                remoteArtworkUrl?.takeIf { it.isNotBlank() }
+                    ?: saveEmbeddedArt(uri.toString(), coverBytes?.takeIf { it.isNotEmpty() } ?: embeddedPic, persistent = false)
+            }
             val (cleanTitle, cleanArtist) = AudioMetadataSanitizer.sanitizeTrackFields(
                 rawTitle = title,
                 rawArtist = artist,
@@ -250,9 +280,54 @@ class SafAudioImporter @Inject constructor(
         }
     }
 
-    fun saveCoverBytes(uriKey: String, bytes: ByteArray): String? = saveEmbeddedArt(uriKey, bytes)
+    suspend fun extractAudioFileTechInfo(uri: Uri): AudioFileTechInfo? = withContext(Dispatchers.IO) {
+        persistReadPermission(uri)
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(context, uri)
+            val fileName = DocumentFile.fromSingleUri(context, uri)?.name
+            val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull() ?: 0L
+            val mimeType = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_MIMETYPE)
+                ?: context.contentResolver.getType(uri)
+            val bitrateKbps = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)
+                ?.toIntOrNull()
+                ?.let { it / 1000 }
+            val sampleRateHz = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_SAMPLERATE)?.toIntOrNull()
+            } else {
+                null
+            }
+            AudioFileTechInfo(
+                durationMs = durationMs,
+                fileName = fileName,
+                mimeType = mimeType,
+                bitrateKbps = bitrateKbps,
+                sampleRateHz = sampleRateHz
+            )
+        } catch (_: Exception) {
+            null
+        } finally {
+            try {
+                retriever.release()
+            } catch (_: Exception) {
+                // Ignore release failure on broken files.
+            }
+        }
+    }
 
-    fun clearCoverCache() {
+    fun saveCoverBytes(uriKey: String, bytes: ByteArray, persistent: Boolean = true): String? =
+        saveEmbeddedArt(uriKey, bytes, persistent)
+
+    fun calculateSavedArtworkBytes(): Long {
+        fun dirSize(dir: File): Long {
+            if (!dir.exists()) return 0L
+            return dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        }
+        return dirSize(coversDir) + dirSize(File(context.filesDir, "avatars"))
+    }
+
+    fun clearSavedArtworkOnly() {
         runCatching {
             coversDir.listFiles()?.forEach { it.delete() }
             File(context.filesDir, "avatars").listFiles()?.forEach { it.delete() }
@@ -260,16 +335,25 @@ class SafAudioImporter @Inject constructor(
         }
     }
 
-    private fun saveEmbeddedArt(uriKey: String, bytes: ByteArray?): String? {
+    fun clearCoverCache() {
+        clearSavedArtworkOnly()
+    }
+
+    private fun saveEmbeddedArt(uriKey: String, bytes: ByteArray?, persistent: Boolean = true): String? {
         if (bytes == null || bytes.isEmpty()) return null
+        val targetDir = if (persistent) {
+            coversDir
+        } else {
+            File(context.cacheDir, "covers").apply { mkdirs() }
+        }
         val hash = sha1Hex(uriKey)
         val suffix = bytes.contentHashCode().toUInt().toString(16)
         runCatching {
-            coversDir.listFiles { f ->
+            targetDir.listFiles { f ->
                 f.name == "$hash.jpg" || (f.name.startsWith("${hash}_") && f.name != "${hash}_$suffix.jpg")
             }?.forEach { it.delete() }
         }
-        val outFile = File(coversDir, "${hash}_$suffix.jpg")
+        val outFile = File(targetDir, "${hash}_$suffix.jpg")
         runCatching { outFile.writeBytes(bytes) }.onFailure { return null }
         return Uri.fromFile(outFile).toString()
     }

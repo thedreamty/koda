@@ -1,6 +1,7 @@
 package dev.koda.player
 
 import android.app.Application
+import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
@@ -26,22 +27,16 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.QueueMusic
-import androidx.compose.material.icons.automirrored.rounded.QueueMusic
-import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -57,41 +52,112 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dagger.hilt.android.AndroidEntryPoint
 import dagger.hilt.android.HiltAndroidApp
+import dev.koda.core.designsystem.AppLocaleManager
+import dev.koda.core.designsystem.ExpressiveFloatingNavBar
+import dev.koda.core.designsystem.ExpressiveNavTab
 import dev.koda.core.designsystem.KodaTheme
 import dev.koda.core.model.AppSettings
 import dev.koda.core.model.AppUpdateInfo
 import dev.koda.core.playback.KodaPlaybackService
 import dev.koda.core.playback.PlaybackController
 import dev.koda.data.importer.AppUpdateRepository
+import dev.koda.data.importer.DiscordRpcManager
 import dev.koda.data.importer.GitHubReleaseParser
 import dev.koda.data.importer.TrackDownloadManager
+import dev.koda.data.library.LibraryRepository
 import dev.koda.data.library.SettingsRepository
 import dev.koda.feature.importer.ImportScreen
 import dev.koda.feature.library.FavoritesScreen
 import dev.koda.feature.library.LibraryScreen
+import dev.koda.feature.library.Top100Screen
 import dev.koda.feature.player.MiniPlayerHost
 import dev.koda.feature.player.NowPlayingScreen
 import dev.koda.feature.playlists.PlaylistsScreen
 import dev.koda.feature.settings.SettingsScreen
+import coil3.ImageLoader
+import coil3.PlatformContext
+import coil3.SingletonImageLoader
+import coil3.disk.DiskCache
+import coil3.disk.directory
+import coil3.memory.MemoryCache
+import coil3.request.crossfade
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import java.io.File
 import javax.inject.Inject
 
 @HiltAndroidApp
-class KodaApplication : Application()
+class KodaApplication : Application(), SingletonImageLoader.Factory {
+    @Inject
+    lateinit var playbackController: PlaybackController
 
-private data class NavDestination(
-    val labelRes: Int,
-    val selectedIcon: ImageVector,
-    val unselectedIcon: ImageVector
-)
+    @Inject
+    lateinit var discordRpcManager: DiscordRpcManager
+
+    @Inject
+    lateinit var libraryRepository: LibraryRepository
+
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    override fun onCreate() {
+        super.onCreate()
+        discordRpcManager.startObserving(
+            playbackState = playbackController.state,
+            appVersion = BuildConfig.VERSION_NAME
+        )
+        appScope.launch {
+            var lastUri: String? = null
+            var countedForSession = false
+            var reachedDeepPos = false
+            playbackController.state.collect { st ->
+                val uri = st.currentTrack?.uri
+                if (uri != lastUri) {
+                    lastUri = uri
+                    countedForSession = false
+                    reachedDeepPos = false
+                }
+                if (uri != null && st.isPlaying) {
+                    if (st.positionMs >= 15_000L) {
+                        reachedDeepPos = true
+                    } else if (reachedDeepPos && st.positionMs < 2_000L) {
+                        countedForSession = false
+                        reachedDeepPos = false
+                    }
+                    if (!countedForSession && st.positionMs >= 5_000L) {
+                        countedForSession = true
+                        runCatching { libraryRepository.recordTrackPlay(uri) }
+                    }
+                }
+            }
+        }
+    }
+
+    override fun newImageLoader(context: PlatformContext): ImageLoader =
+        ImageLoader.Builder(context)
+            .memoryCache {
+                MemoryCache.Builder()
+                    .maxSizePercent(context, 0.25)
+                    .build()
+            }
+            .diskCache {
+                DiskCache.Builder()
+                    .directory(context.cacheDir.resolve("coil_image_cache"))
+                    .maxSizeBytes(128L * 1024L * 1024L)
+                    .build()
+            }
+            .crossfade(160)
+            .build()
+}
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
@@ -110,6 +176,10 @@ class MainActivity : ComponentActivity() {
     private val openPlayerSignal = mutableStateOf(false)
     private val sharedImportText = mutableStateOf<String?>(null)
     private val spotifyAuthCallback = mutableStateOf<Pair<String, String?>?>(null)
+
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(AppLocaleManager.wrapContext(newBase))
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -189,8 +259,15 @@ private fun KodaAppShell(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val playbackState by playbackController.state.collectAsStateWithLifecycle()
+    val hasMiniPlayer by remember(playbackController) {
+        playbackController.state.map { it.currentTrack != null }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = playbackController.state.value.currentTrack != null)
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    var librarySubScreen by rememberSaveable { mutableIntStateOf(0) }
+    var homeReselectSignal by rememberSaveable { mutableIntStateOf(0) }
+    var libraryReselectSignal by rememberSaveable { mutableIntStateOf(0) }
+    var settingsReselectSignal by rememberSaveable { mutableIntStateOf(0) }
+    var searchFocusSignal by rememberSaveable { mutableIntStateOf(0) }
     var showNowPlaying by rememberSaveable { mutableStateOf(false) }
     var pendingPlaylistId by rememberSaveable { mutableStateOf<Long?>(null) }
     var pendingArtistName by rememberSaveable { mutableStateOf<String?>(null) }
@@ -232,7 +309,7 @@ private fun KodaAppShell(
         runUpdateCheck(manual = false)
     }
 
-    if (openPlayerInitially && playbackState.currentTrack != null) {
+    if (openPlayerInitially && hasMiniPlayer) {
         showNowPlaying = true
         onOpenPlayerConsumed()
     }
@@ -240,20 +317,15 @@ private fun KodaAppShell(
         selectedTab = 2
     }
 
-    val destinations = listOf(
-        NavDestination(R.string.nav_library, Icons.Rounded.Home, Icons.Outlined.Home),
-        NavDestination(R.string.nav_favorites, Icons.Rounded.Favorite, Icons.Outlined.FavoriteBorder),
-        NavDestination(R.string.nav_search, Icons.Rounded.Search, Icons.Outlined.Search),
-        NavDestination(R.string.nav_playlists, Icons.AutoMirrored.Rounded.QueueMusic, Icons.AutoMirrored.Outlined.QueueMusic),
-        NavDestination(R.string.nav_settings, Icons.Rounded.Settings, Icons.Outlined.Settings)
-    )
-
-    val hasMiniPlayer = playbackState.currentTrack != null
-    val bottomChromeHeight = if (hasMiniPlayer) 156.dp else 80.dp
+    val bottomChromeHeight = if (hasMiniPlayer) 168.dp else 94.dp
 
     Box(modifier = Modifier.fillMaxSize()) {
-        BackHandler(enabled = !showNowPlaying && selectedTab != 0) {
-            selectedTab = 0
+        BackHandler(enabled = !showNowPlaying && (selectedTab != 0 || librarySubScreen != 0)) {
+            if (selectedTab == 1 && librarySubScreen != 0) {
+                librarySubScreen = 0
+            } else {
+                selectedTab = 0
+            }
         }
         AnimatedContent(
             targetState = selectedTab,
@@ -272,9 +344,33 @@ private fun KodaAppShell(
                     onSearchArtist = { artist ->
                         pendingSearchQuery = artist
                         selectedTab = 2
-                    }
+                    },
+                    reselectSignal = homeReselectSignal
                 )
-                1 -> FavoritesScreen(bottomPadding = bottomChromeHeight)
+                1 -> AnimatedContent(
+                    targetState = librarySubScreen,
+                    transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
+                    label = "librarySubScreenTransition"
+                ) { sub ->
+                    when (sub) {
+                        1 -> FavoritesScreen(
+                            bottomPadding = bottomChromeHeight,
+                            onBack = { librarySubScreen = 0 }
+                        )
+                        2 -> Top100Screen(
+                            bottomPadding = bottomChromeHeight,
+                            onBack = { librarySubScreen = 0 }
+                        )
+                        else -> PlaylistsScreen(
+                            bottomPadding = bottomChromeHeight,
+                            openPlaylistId = pendingPlaylistId,
+                            onOpenPlaylistConsumed = { pendingPlaylistId = null },
+                            onOpenFavorites = { librarySubScreen = 1 },
+                            onOpenTop100 = { librarySubScreen = 2 },
+                            reselectSignal = libraryReselectSignal
+                        )
+                    }
+                }
                 2 -> ImportScreen(
                     bottomPadding = bottomChromeHeight,
                     incomingShareText = incomingShareText,
@@ -285,22 +381,20 @@ private fun KodaAppShell(
                     spotifyAuthState = spotifyAuthState,
                     onSpotifyAuthCodeConsumed = onSpotifyAuthCodeConsumed,
                     onPlaylistSaved = { id ->
+                        librarySubScreen = 0
                         pendingPlaylistId = id
-                        selectedTab = 3
-                    }
+                        selectedTab = 1
+                    },
+                    focusSearchSignal = searchFocusSignal
                 )
-                3 -> PlaylistsScreen(
-                    bottomPadding = bottomChromeHeight,
-                    openPlaylistId = pendingPlaylistId,
-                    onOpenPlaylistConsumed = { pendingPlaylistId = null }
-                )
-                4 -> SettingsScreen(
+                3 -> SettingsScreen(
                     bottomPadding = bottomChromeHeight,
                     appVersion = BuildConfig.VERSION_NAME,
                     repoUrl = AppUpdateRepository.REPO_URL,
                     isCheckingUpdate = isCheckingUpdate,
                     onCheckForUpdates = { runUpdateCheck(manual = true) },
-                    onClearDownloads = { trackDownloadManager.clearAllHistory() }
+                    onClearDownloads = { trackDownloadManager.clearAllHistory() },
+                    reselectSignal = settingsReselectSignal
                 )
             }
         }
@@ -313,26 +407,40 @@ private fun KodaAppShell(
             AnimatedVisibility(visible = hasMiniPlayer) {
                 MiniPlayerHost(onExpand = { showNowPlaying = true })
             }
-            NavigationBar {
-                destinations.forEachIndexed { index, dest ->
-                    val selected = selectedTab == index
-                    NavigationBarItem(
-                        selected = selected,
-                        onClick = { selectedTab = index },
-                        icon = {
-                            Icon(
-                                imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                                contentDescription = stringResource(dest.labelRes)
-                            )
-                        },
-                        label = { Text(stringResource(dest.labelRes)) }
-                    )
-                }
-            }
+            val pillTabs = listOf(
+                ExpressiveNavTab(0, stringResource(R.string.nav_library), Icons.Rounded.Home, Icons.Outlined.Home),
+                ExpressiveNavTab(1, stringResource(R.string.nav_my_library), Icons.Rounded.LibraryMusic, Icons.Outlined.LibraryMusic),
+                ExpressiveNavTab(3, stringResource(R.string.nav_settings), Icons.Rounded.Settings, Icons.Outlined.Settings)
+            )
+            ExpressiveFloatingNavBar(
+                tabs = pillTabs,
+                selectedId = selectedTab,
+                onSelectTab = { tab ->
+                    if (tab == selectedTab) {
+                        when (tab) {
+                            0 -> homeReselectSignal++
+                            1 -> {
+                                librarySubScreen = 0
+                                libraryReselectSignal++
+                            }
+                            3 -> settingsReselectSignal++
+                        }
+                    } else {
+                        selectedTab = tab
+                    }
+                },
+                searchSelected = selectedTab == 2,
+                searchContentDescription = stringResource(R.string.nav_search),
+                onSearchClick = {
+                    selectedTab = 2
+                    searchFocusSignal++
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
         }
 
         AnimatedVisibility(
-            visible = showNowPlaying && playbackState.currentTrack != null,
+            visible = showNowPlaying && hasMiniPlayer,
             enter = slideInVertically(
                 animationSpec = spring(
                     dampingRatio = Spring.DampingRatioLowBouncy,

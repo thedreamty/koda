@@ -67,7 +67,13 @@ fun DownloadsIconButton(
     modifier: Modifier = Modifier
 ) {
     val activeCount = remember(entries) { entries.count { it.state.isActive() } }
-    IconButton(onClick = onClick, modifier = modifier) {
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        modifier = modifier.size(40.dp)
+    ) {
         Box(contentAlignment = Alignment.Center) {
             if (activeCount > 0) {
                 CircularProgressIndicator(
@@ -78,7 +84,7 @@ fun DownloadsIconButton(
             Icon(
                 imageVector = Icons.Rounded.Download,
                 contentDescription = stringResource(R.string.downloads_title),
-                modifier = Modifier.size(if (activeCount > 0) 18.dp else 24.dp)
+                modifier = Modifier.size(if (activeCount > 0) 18.dp else 21.dp)
             )
             if (activeCount > 0) {
                 Surface(
@@ -86,7 +92,7 @@ fun DownloadsIconButton(
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(start = 14.dp, bottom = 14.dp)
+                        .padding(top = 2.dp, end = 2.dp)
                 ) {
                     Text(
                         text = if (activeCount > 99) "99" else activeCount.toString(),

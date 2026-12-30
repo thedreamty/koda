@@ -123,8 +123,29 @@ interface TrackDao {
     @Query("UPDATE tracks SET lyrics = :lyrics WHERE id = :trackId")
     suspend fun updateLyrics(trackId: Long, lyrics: String?)
 
+    @Query("UPDATE tracks SET playCount = playCount + 1, lastPlayedAtMs = :playedAtMs WHERE uri = :uri")
+    suspend fun recordPlayByUri(uri: String, playedAtMs: Long)
+
+    @Query("UPDATE tracks SET playCount = :playCount, lastPlayedAtMs = :lastPlayedAtMs WHERE id = :trackId")
+    suspend fun updatePlayStats(trackId: Long, playCount: Int, lastPlayedAtMs: Long)
+
     @Query("UPDATE tracks SET artworkUri = :artworkUri WHERE id = :trackId")
     suspend fun updateArtwork(trackId: Long, artworkUri: String?)
+
+    @Query(
+        "UPDATE tracks SET title = :title, isFavorite = :isFavorite, lyrics = :lyrics, " +
+            "artworkUri = :artworkUri, playCount = :playCount, lastPlayedAtMs = :lastPlayedAtMs " +
+            "WHERE id = :trackId"
+    )
+    suspend fun mergeWinnerMetadata(
+        trackId: Long,
+        title: String,
+        isFavorite: Boolean,
+        lyrics: String?,
+        artworkUri: String?,
+        playCount: Int,
+        lastPlayedAtMs: Long
+    )
 
     @Query("UPDATE tracks SET title = :title, artist = :artist, album = :album, albumId = :albumId WHERE id = :trackId")
     suspend fun updateEditableMetadata(
@@ -133,6 +154,23 @@ interface TrackDao {
         artist: String,
         album: String,
         albumId: Long
+    )
+
+    @Query(
+        "UPDATE tracks SET uri = :newUri, durationMs = :durationMs, filePath = :filePath, " +
+            "mimeType = :mimeType, bitrateKbps = :bitrateKbps, sampleRateHz = :sampleRateHz, " +
+            "folderName = :folderName, source = :source WHERE id = :trackId"
+    )
+    suspend fun replaceTrackFile(
+        trackId: Long,
+        newUri: String,
+        durationMs: Long,
+        filePath: String?,
+        mimeType: String?,
+        bitrateKbps: Int?,
+        sampleRateHz: Int?,
+        folderName: String,
+        source: String
     )
 
     @Query("UPDATE tracks SET isFavorite = NOT isFavorite WHERE id = :trackId")
@@ -223,6 +261,21 @@ interface PlaylistDao {
 
     @Query("UPDATE playlist_entries SET trackId = :trackId WHERE id = :entryId")
     suspend fun linkEntryToTrack(entryId: Long, trackId: Long)
+
+    @Query(
+        "DELETE FROM playlist_entries WHERE trackId = :oldTrackId AND playlistId IN " +
+            "(SELECT playlistId FROM playlist_entries WHERE trackId = :newTrackId)"
+    )
+    suspend fun deleteDuplicatePlaylistEntries(oldTrackId: Long, newTrackId: Long)
+
+    @Query("UPDATE playlist_entries SET trackId = :newTrackId WHERE trackId = :oldTrackId")
+    suspend fun relinkTrackEntries(oldTrackId: Long, newTrackId: Long)
+
+    @Transaction
+    suspend fun mergeTrackReferences(oldTrackId: Long, newTrackId: Long) {
+        deleteDuplicatePlaylistEntries(oldTrackId, newTrackId)
+        relinkTrackEntries(oldTrackId, newTrackId)
+    }
 
     @Query("DELETE FROM playlist_entries WHERE id = :entryId")
     suspend fun removeEntry(entryId: Long)

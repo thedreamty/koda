@@ -32,8 +32,8 @@ android {
         applicationId = "dev.koda.player"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 20
+        versionName = "1.1.0"
     }
 
     signingConfigs {

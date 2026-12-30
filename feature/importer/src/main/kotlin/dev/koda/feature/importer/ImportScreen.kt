@@ -93,10 +93,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -209,23 +212,52 @@ class ImportViewModel @Inject constructor(
     private val _state = MutableStateFlow(ImportUiState())
     val state: StateFlow<ImportUiState> = _state.asStateFlow()
     private var yandexPollJob: Job? = null
+    private var persistCredsJob: Job? = null
+    private var hasHydratedAuth = false
 
     init {
         viewModelScope.launch {
             settingsRepository.serviceAuth.collect { auth ->
                 _state.update { st ->
-                    st.copy(
-                        yandexLoginInput = st.yandexLoginInput.ifEmpty { auth.yandexLogin },
-                        yandexTokenInput = st.yandexTokenInput.ifEmpty { auth.yandexToken },
-                        yandexClientIdInput = st.yandexClientIdInput.ifEmpty { auth.yandexClientId },
-                        yandexClientSecretInput = st.yandexClientSecretInput.ifEmpty { auth.yandexClientSecret },
-                        spotifyTokenInput = st.spotifyTokenInput.ifEmpty { auth.spotifyToken },
-                        spotifyClientIdInput = st.spotifyClientIdInput.ifEmpty { auth.spotifyClientId },
-                        dysprixApiKeyInput = st.dysprixApiKeyInput.ifEmpty { auth.dysprixApiKey }
-                    )
+                    if (!hasHydratedAuth) {
+                        hasHydratedAuth = true
+                        st.copy(
+                            yandexLoginInput = auth.yandexLogin,
+                            yandexTokenInput = auth.yandexToken,
+                            yandexClientIdInput = auth.yandexClientId,
+                            yandexClientSecretInput = auth.yandexClientSecret,
+                            spotifyTokenInput = auth.spotifyToken,
+                            spotifyClientIdInput = auth.spotifyClientId,
+                            dysprixApiKeyInput = auth.dysprixApiKey
+                        )
+                    } else {
+                        st.copy(
+                            spotifyTokenInput = if (auth.spotifyToken.isNotBlank() && auth.spotifyToken != st.spotifyTokenInput) {
+                                auth.spotifyToken
+                            } else {
+                                st.spotifyTokenInput
+                            }
+                        )
+                    }
                 }
             }
         }
+    }
+
+    private fun schedulePersistCredentials() {
+        persistCredsJob?.cancel()
+        persistCredsJob = viewModelScope.launch {
+            delay(350L)
+            persistCredentialsNow()
+        }
+    }
+
+    private suspend fun persistCredentialsNow() {
+        val st = _state.value
+        settingsRepository.saveYandexAuth(st.yandexLoginInput, st.yandexTokenInput)
+        settingsRepository.saveYandexDeviceClient(st.yandexClientIdInput, st.yandexClientSecretInput)
+        settingsRepository.saveSpotifyAuth(st.spotifyTokenInput, st.spotifyClientIdInput)
+        settingsRepository.saveDysprixAuth(st.dysprixApiKeyInput)
     }
 
     fun openQuickService(service: ImportService) {
@@ -241,23 +273,29 @@ class ImportViewModel @Inject constructor(
 
     fun closeQuickService() {
         cancelYandexDeviceAuth()
+        persistCredsJob?.cancel()
+        viewModelScope.launch { persistCredentialsNow() }
         _state.update { it.copy(quickService = null, serviceError = null, selectedServicePlaylistIds = emptySet()) }
     }
 
     fun onYandexLoginChanged(value: String) {
         _state.update { it.copy(yandexLoginInput = value, serviceError = null) }
+        schedulePersistCredentials()
     }
 
     fun onYandexTokenChanged(value: String) {
         _state.update { it.copy(yandexTokenInput = value, serviceError = null) }
+        schedulePersistCredentials()
     }
 
     fun onYandexClientIdChanged(value: String) {
         _state.update { it.copy(yandexClientIdInput = value, serviceError = null) }
+        schedulePersistCredentials()
     }
 
     fun onYandexClientSecretChanged(value: String) {
         _state.update { it.copy(yandexClientSecretInput = value, serviceError = null) }
+        schedulePersistCredentials()
     }
 
     fun startYandexDeviceAuth() {
@@ -401,14 +439,17 @@ class ImportViewModel @Inject constructor(
 
     fun onSpotifyTokenChanged(value: String) {
         _state.update { it.copy(spotifyTokenInput = value, serviceError = null) }
+        schedulePersistCredentials()
     }
 
     fun onSpotifyClientIdChanged(value: String) {
         _state.update { it.copy(spotifyClientIdInput = value, serviceError = null) }
+        schedulePersistCredentials()
     }
 
     fun onDysprixApiKeyChanged(value: String) {
         _state.update { it.copy(dysprixApiKeyInput = value, serviceError = null) }
+        schedulePersistCredentials()
     }
 
     fun loadDysprixPlaylists() {
@@ -728,11 +769,16 @@ class ImportViewModel @Inject constructor(
                 if (_state.value.dysprixApiKeyInput.isNotBlank()) importRepository.searchDysprixCatalog(raw)
                 else emptyList()
             }.getOrDefault(emptyList())
+            val yandexItems = runCatching {
+                if (_state.value.yandexTokenInput.isNotBlank()) importRepository.searchYandexCatalog(raw)
+                else emptyList()
+            }.getOrDefault(emptyList())
+            val catalogItems = (dysprixItems + yandexItems).distinctBy { it.videoUrl }
             val result = youTubeAudioEngine.searchTracks(raw)
             result.fold(
                 onSuccess = { items ->
                     val ranked = YouTubeMatchScorer.rankSearchResults(
-                        candidates = (dysprixItems + items).distinctBy { it.videoUrl },
+                        candidates = (catalogItems + items).distinctBy { it.videoUrl },
                         query = raw
                     )
                     _state.update {
@@ -744,11 +790,15 @@ class ImportViewModel @Inject constructor(
                     }
                 },
                 onFailure = {
-                    if (dysprixItems.isNotEmpty()) {
+                    if (catalogItems.isNotEmpty()) {
+                        val ranked = YouTubeMatchScorer.rankSearchResults(
+                            candidates = catalogItems,
+                            query = raw
+                        )
                         _state.update {
                             it.copy(
                                 isSearching = false,
-                                searchResults = dysprixItems,
+                                searchResults = ranked,
                                 searchError = false
                             )
                         }
@@ -1077,6 +1127,7 @@ fun ImportScreen(
     spotifyAuthCode: String? = null,
     spotifyAuthState: String? = null,
     onSpotifyAuthCodeConsumed: () -> Unit = {},
+    focusSearchSignal: Int = 0,
     viewModel: ImportViewModel = hiltViewModel()
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -1087,6 +1138,16 @@ fun ImportScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
+    val searchFocusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
+
+    LaunchedEffect(focusSearchSignal) {
+        if (focusSearchSignal > 0 && initialSearchQuery.isNullOrBlank()) {
+            delay(90)
+            runCatching { searchFocusRequester.requestFocus() }
+            keyboardController?.show()
+        }
+    }
 
     LaunchedEffect(incomingShareText) {
         if (!incomingShareText.isNullOrBlank()) {
@@ -1273,7 +1334,9 @@ fun ImportScreen(
                             }
                         ),
                         shape = RoundedCornerShape(28.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(searchFocusRequester)
                     )
 
                     state.detectedService?.let { svc ->

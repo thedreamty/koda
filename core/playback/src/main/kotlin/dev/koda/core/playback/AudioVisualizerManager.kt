@@ -32,7 +32,7 @@ data class TimedAudioSlice(
 
 object VisualizerPcmAnalyzer {
     private const val HISTORY_SIZE = 50 // ~1.0 s of 20 ms slices
-    private const val MIN_BEAT_INTERVAL_MS = 240L
+    private const val MIN_BEAT_INTERVAL_MS = 180L
     private const val MAX_BPM_INTERVAL_MS = 1150L
     private const val MIN_BPM_INTERVAL_MS = 260L
 
@@ -107,8 +107,8 @@ object VisualizerPcmAnalyzer {
         if (frameCount <= 0 || samples.isEmpty()) return 0f to 0f
         val safeChannels = channels.coerceAtLeast(1)
         val sr = sampleRate.coerceAtLeast(8_000).toFloat()
-        // 2-pole cascaded RC low-pass targeting ~125 Hz kick/sub-bass band.
-        val alpha = (1f - exp((-2.0 * PI * 125.0 / sr).toDouble()).toFloat()).coerceIn(0.005f, 0.25f)
+        // 2-pole cascaded RC low-pass targeting ~165 Hz kick/sub-bass/punch band.
+        val alpha = (1f - exp((-2.0 * PI * 165.0 / sr).toDouble()).toFloat()).coerceIn(0.005f, 0.30f)
 
         var bassSumSq = 0.0
         var punchSumSq = 0.0
@@ -149,7 +149,7 @@ object VisualizerPcmAnalyzer {
         bassEnergy: Float,
         punchEnergy: Float
     ): VisualizerFrame {
-        val energy = (bassEnergy * 0.78f + punchEnergy * 0.22f).coerceIn(0f, 1f)
+        val energy = (bassEnergy * 0.72f + punchEnergy * 0.28f).coerceIn(0f, 1f)
         val dtMs = if (state.lastSliceTimeMs >= 0L) {
             (mediaTimeMs - state.lastSliceTimeMs).coerceIn(1L, 250L)
         } else {
@@ -159,20 +159,22 @@ object VisualizerPcmAnalyzer {
 
         val mean = state.historyMean()
         val std = state.historyStd(mean)
-        state.runningPeak = max(energy, state.runningPeak * 0.992f).coerceAtLeast(0.10f)
+        state.runningPeak = max(energy, state.runningPeak * 0.986f).coerceAtLeast(0.09f)
 
-        val threshold = max(0.055f, mean + 1.05f * std)
+        val flux = (energy - state.prevEnergy).coerceAtLeast(0f)
+        val threshold = max(0.042f, mean + 0.80f * std)
         val sinceLastBeat = mediaTimeMs - state.lastBeatTimeMs
-        val isOnset = energy > threshold &&
-            energy > state.prevEnergy &&
-            sinceLastBeat >= MIN_BEAT_INTERVAL_MS
+        val isOnset = sinceLastBeat >= MIN_BEAT_INTERVAL_MS && (
+            (energy > threshold && energy > state.prevEnergy) ||
+                (flux > max(0.055f, std * 1.15f) && energy > mean * 1.08f)
+            )
 
         state.pushHistory(energy)
         state.prevEnergy = energy
 
         // Tempo-matched exponential decay.
         val beatPeriodMs = 60_000f / state.estimatedBpm.coerceIn(60f, 195f)
-        val halfLifeMs = (beatPeriodMs * 0.44f).coerceIn(130f, 360f)
+        val halfLifeMs = (beatPeriodMs * 0.34f).coerceIn(95f, 290f)
         val decayFactor = exp(-0.693147f * dtMs.toFloat() / halfLifeMs)
         var nextPulse = state.pulse * decayFactor
         var nextKick = state.beatKick * decayFactor
@@ -190,13 +192,14 @@ object VisualizerPcmAnalyzer {
                 state.estimatedBpm = state.estimatedBpm + (blendedTarget - state.estimatedBpm) * 0.25f
             }
             state.lastBeatTimeMs = mediaTimeMs
-            val onsetStrength = ((energy - mean) / max(state.runningPeak - mean, 0.08f)).coerceIn(0.45f, 1f)
+            val onsetStrength = ((energy - mean * 0.85f) / max(state.runningPeak - mean * 0.85f, 0.07f)).coerceIn(0.55f, 1f)
             nextKick = max(nextKick, onsetStrength)
-            nextPulse = max(nextPulse, state.pulse + (onsetStrength - state.pulse) * 0.72f)
+            nextPulse = max(nextPulse, state.pulse + (onsetStrength - state.pulse) * 0.92f)
         } else {
-            // Subtle breathing floor tied to real loudness so quiet breakdowns calm down naturally.
-            val normFloor = (energy / state.runningPeak).coerceIn(0f, 1f) * 0.28f
-            nextPulse = max(nextPulse, normFloor)
+            // Keep subtle breathing tied to live loudness and snare/vocal transients.
+            val normFloor = (energy / state.runningPeak).coerceIn(0f, 1f) * 0.42f
+            val fluxBoost = (flux / state.runningPeak).coerceIn(0f, 0.35f) * 0.45f
+            nextPulse = max(nextPulse, normFloor + fluxBoost)
         }
 
         state.pulse = nextPulse.coerceIn(0f, 1f)
@@ -403,6 +406,9 @@ class AudioVisualizerManager @Inject constructor() {
             if (!consumedAny && first != null && first.mediaTimeMs - audiblePosMs > 1_200L) {
                 val s = slices.removeFirst()
                 VisualizerPcmAnalyzer.stepBeatTracker(trackerState, s.mediaTimeMs, s.bassEnergy, s.punchEnergy)
+            } else if (!consumedAny && slices.isEmpty()) {
+                trackerState.pulse *= 0.92f
+                trackerState.beatKick *= 0.88f
             }
             frame = VisualizerFrame(
                 pulse = trackerState.pulse,

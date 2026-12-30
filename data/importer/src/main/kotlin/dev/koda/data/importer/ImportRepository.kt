@@ -42,6 +42,7 @@ class ImportRepository @Inject constructor(
     private val libraryRepository: LibraryRepository,
     private val settingsRepository: SettingsRepository,
     private val playlistDao: PlaylistDao,
+    private val coverArtResolver: CoverArtResolver,
     private val httpClient: OkHttpClient
 ) {
     fun detectService(url: String): ImportService? {
@@ -120,6 +121,9 @@ class ImportRepository @Inject constructor(
 
     suspend fun searchDysprixCatalog(query: String): List<dev.koda.core.model.OnlineSearchResult> =
         dysprixImportProvider.searchCatalog(query)
+
+    suspend fun searchYandexCatalog(query: String): List<dev.koda.core.model.OnlineSearchResult> =
+        yandexMusicImportProvider.searchCatalog(query)
 
     suspend fun previewSpotifyPlaylist(
         playlist: RemoteServicePlaylist,
@@ -366,41 +370,47 @@ class ImportRepository @Inject constructor(
             val hasSecretQuery = url.contains("api_key=", ignoreCase = true) ||
                 url.contains("token=", ignoreCase = true) ||
                 url.contains("access_token=", ignoreCase = true)
-            if (!hasSecretQuery) return@withContext url
+            val saveLocally = settingsRepository.settings.first().saveArtworkLocally
+            val shouldDownload = hasSecretQuery || (saveLocally && url.startsWith("https://", ignoreCase = true))
+            if (!shouldDownload) return@withContext url
             if (url.startsWith("https://", ignoreCase = true)) {
                 val cached = runCatching {
-                    val req = Request.Builder().url(url).build()
-                    httpClient.newCall(req).execute().use { resp ->
-                        if (!resp.isSuccessful) return@use null
-                        val body = resp.body ?: return@use null
-                        if (body.contentLength() > MAX_COVER_BYTES) return@use null
-                        val out = ByteArrayOutputStream()
-                        val buf = ByteArray(8 * 1024)
-                        var total = 0
-                        body.byteStream().use { input ->
-                            while (true) {
-                                val read = input.read(buf)
-                                if (read < 0) break
-                                total += read
-                                if (total > MAX_COVER_BYTES) return@use null
-                                out.write(buf, 0, read)
+                    val bytes = if (hasSecretQuery) {
+                        val req = Request.Builder().url(url).build()
+                        httpClient.newCall(req).execute().use { resp ->
+                            if (!resp.isSuccessful) return@use null
+                            val body = resp.body ?: return@use null
+                            if (body.contentLength() > MAX_COVER_BYTES) return@use null
+                            val out = ByteArrayOutputStream()
+                            val buf = ByteArray(8 * 1024)
+                            var total = 0
+                            body.byteStream().use { input ->
+                                while (true) {
+                                    val read = input.read(buf)
+                                    if (read < 0) break
+                                    total += read
+                                    if (total > MAX_COVER_BYTES) return@use null
+                                    out.write(buf, 0, read)
+                                }
                             }
+                            out.toByteArray().takeIf { it.isNotEmpty() }
                         }
-                        val bytes = out.toByteArray()
-                        if (bytes.isEmpty()) return@use null
-                        val dir = File(context.filesDir, "covers").apply { mkdirs() }
-                        val hash = MessageDigest.getInstance("SHA-256")
-                            .digest(url.substringBefore('?').toByteArray(Charsets.UTF_8))
-                            .take(12)
-                            .joinToString("") { "%02x".format(it) }
-                        val file = File(dir, "pl_$hash.img")
-                        file.writeBytes(bytes)
-                        Uri.fromFile(file).toString()
+                    } else {
+                        coverArtResolver.downloadBytes(url)?.takeIf { it.size <= MAX_COVER_BYTES }
                     }
+                    if (bytes == null || bytes.isEmpty()) return@runCatching null
+                    val dir = File(context.filesDir, "covers").apply { mkdirs() }
+                    val hash = MessageDigest.getInstance("SHA-256")
+                        .digest(url.substringBefore('?').toByteArray(Charsets.UTF_8))
+                        .take(12)
+                        .joinToString("") { "%02x".format(it) }
+                    val file = File(dir, "pl_$hash.img")
+                    file.writeBytes(bytes)
+                    Uri.fromFile(file).toString()
                 }.getOrNull()
                 if (cached != null) return@withContext cached
             }
-            url.substringBefore('?')
+            if (hasSecretQuery) url.substringBefore('?') else url
         }
 
     companion object {

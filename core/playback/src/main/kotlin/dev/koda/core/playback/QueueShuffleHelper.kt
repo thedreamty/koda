@@ -16,6 +16,19 @@ object QueueShuffleHelper {
         return listOf(current) + others
     }
 
+    fun shuffleUpcoming(
+        queue: List<Track>,
+        currentIndex: Int,
+        random: Random = Random.Default
+    ): List<Track> {
+        if (queue.size <= 1) return queue
+        val safeIdx = currentIndex.coerceIn(0, queue.lastIndex)
+        if (safeIdx >= queue.lastIndex) return queue
+        val playedAndCurrent = queue.subList(0, safeIdx + 1)
+        val upcomingShuffled = queue.subList(safeIdx + 1, queue.size).shuffled(random)
+        return playedAndCurrent + upcomingShuffled
+    }
+
     fun unshuffleAroundCurrent(
         originalQueue: List<Track>,
         currentQueue: List<Track>,

@@ -51,6 +51,9 @@ class SearchQuerySanitizerTest {
         val q3 = SearchQuerySanitizer.buildQueryCascade("Я тебе соврал", "Lida, Dmitry Malikov")
         assertEquals("Lida Я тебе соврал", q3.first())
         assertTrue(q3.any { it.startsWith("Dmitry Malikov") })
+
+        val q4 = SearchQuerySanitizer.buildQueryCascade("Midnight", "Кино")
+        assertTrue(q4.any { it.contains("kino", ignoreCase = true) })
     }
 
     @Test

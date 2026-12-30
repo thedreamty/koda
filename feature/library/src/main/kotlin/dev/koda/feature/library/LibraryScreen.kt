@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -50,10 +51,12 @@ import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -61,6 +64,7 @@ import androidx.compose.material.icons.rounded.QueuePlayNext
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -119,26 +123,38 @@ import dev.koda.core.designsystem.ArtworkImage
 import dev.koda.core.designsystem.DownloadsIconButton
 import dev.koda.core.designsystem.DownloadsSheet
 import dev.koda.core.designsystem.EmptyStateBlock
+import dev.koda.core.designsystem.ExpressiveActionButton
+import dev.koda.core.designsystem.ExpressiveConnectedButtonGroup
+import dev.koda.core.designsystem.ExpressiveFilterChip
+import dev.koda.core.designsystem.ExpressiveIconButton
+import dev.koda.core.designsystem.ExpressiveSearchField
 import dev.koda.core.designsystem.R as DesignR
+import dev.koda.core.designsystem.ReplaceTrackSheet
 import dev.koda.core.designsystem.TabularNumStyle
 import dev.koda.core.designsystem.TrackEditorSheet
 import dev.koda.core.designsystem.TrackListItem
+import dev.koda.core.designsystem.formatMetadataLookupError
 import dev.koda.core.designsystem.readCompressedCoverBytes
 import dev.koda.core.model.Album
 import dev.koda.core.model.Artist
 import dev.koda.core.model.ArtistAlbum
 import dev.koda.core.model.ArtistProfile
+import dev.koda.core.model.CoverArtCandidate
 import dev.koda.core.model.DownloadQueueEntry
 import dev.koda.core.model.DownloadRequest
 import dev.koda.core.model.FolderSummary
 import dev.koda.core.model.ImportedTrackDraft
+import dev.koda.core.model.MetadataLookupResult
+import dev.koda.core.model.OnlineSearchResult
 import dev.koda.core.model.Playlist
 import dev.koda.core.model.RemoteAlbumTrack
 import dev.koda.core.model.SortOrder
 import dev.koda.core.model.Track
 import dev.koda.core.model.TrackDownloadState
+import dev.koda.core.model.TrackSource
 import dev.koda.core.model.formatDuration
 import dev.koda.core.playback.PlaybackController
+import dev.koda.core.playback.TrackPreviewPlayer
 import dev.koda.data.importer.ArtistInfoResolver
 import dev.koda.data.importer.CoverArtResolver
 import dev.koda.data.importer.TrackDownloadManager
@@ -156,6 +172,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -167,7 +186,7 @@ data class LibraryUiState(
     val folders: List<FolderSummary> = emptyList(),
     val playlists: List<Playlist> = emptyList(),
     val searchQuery: String = "",
-    val sortOrder: SortOrder = SortOrder.TITLE,
+    val sortOrder: SortOrder = SortOrder.DATE_ADDED,
     val isScanning: Boolean = false
 )
 
@@ -183,10 +202,11 @@ class LibraryViewModel @Inject constructor(
     private val artistInfoResolver: ArtistInfoResolver,
     private val trackDownloadManager: TrackDownloadManager,
     private val coverArtResolver: CoverArtResolver,
+    private val trackPreviewPlayer: TrackPreviewPlayer,
     val playbackController: PlaybackController
 ) : ViewModel() {
     private val _searchQuery = MutableStateFlow("")
-    private val _sortOrder = MutableStateFlow(SortOrder.TITLE)
+    private val _sortOrder = MutableStateFlow(SortOrder.DATE_ADDED)
     private val _isScanning = MutableStateFlow(false)
     private val _importedMessageCount = MutableSharedFlow<Int>()
     val importedMessageCount: SharedFlow<Int> = _importedMessageCount.asSharedFlow()
@@ -242,11 +262,7 @@ class LibraryViewModel @Inject constructor(
                 return@launch
             }
             val bytes = coverArtResolver.downloadBytes(coverUrl)
-            val finalUri = if (bytes != null && bytes.isNotEmpty()) {
-                libraryRepository.updateAlbumArtwork(cleanTitle, artist, bytes) ?: coverUrl
-            } else {
-                coverUrl
-            }
+            val finalUri = libraryRepository.updateAlbumArtwork(cleanTitle, artist, bytes, remoteUrl = coverUrl) ?: coverUrl
             _albumCoverOverrides.value = _albumCoverOverrides.value + (key to finalUri)
         }
     }
@@ -350,9 +366,14 @@ class LibraryViewModel @Inject constructor(
         trackDownloadManager.cancelActiveDownloads()
     }
 
-    suspend fun searchCoverBytes(title: String, artist: String): ByteArray? {
-        val art = coverArtResolver.findArtwork(title, artist) ?: return null
-        return coverArtResolver.downloadBytes(art.coverUrl)
+    val previewPlayingKey: StateFlow<String?> = trackPreviewPlayer.playingKey
+
+    suspend fun searchCoverCandidates(title: String, artist: String): MetadataLookupResult<List<CoverArtCandidate>> {
+        return coverArtResolver.searchArtworkCandidates(title, artist)
+    }
+
+    suspend fun downloadCoverBytesDetailed(url: String): MetadataLookupResult<ByteArray> {
+        return coverArtResolver.downloadBytesDetailed(url)
     }
 
     suspend fun saveTrackEdits(
@@ -360,7 +381,8 @@ class LibraryViewModel @Inject constructor(
         newTitle: String,
         newArtist: String,
         newAlbum: String,
-        newCoverBytes: ByteArray?
+        newCoverBytes: ByteArray?,
+        newCoverRemoteUrl: String? = null
     ): Boolean {
         val updated = libraryRepository.updateTrackMetadata(
             trackId = track.id,
@@ -368,18 +390,58 @@ class LibraryViewModel @Inject constructor(
             title = newTitle,
             artist = newArtist,
             album = newAlbum,
-            newCoverBytes = newCoverBytes
+            newCoverBytes = newCoverBytes,
+            newCoverRemoteUrl = newCoverRemoteUrl
         ) ?: return false
         playbackController.updateTrackMetadata(updated)
         return true
     }
 
+    suspend fun searchReplacementCandidates(query: String): Result<List<OnlineSearchResult>> =
+        trackDownloadManager.searchReplacementCandidates(query)
+
+    suspend fun replaceTrackAudio(track: Track, selected: OnlineSearchResult): Result<Track> {
+        trackPreviewPlayer.stop()
+        val oldUri = track.uri
+        return trackDownloadManager.replaceTrackAudio(track, selected).onSuccess { updated ->
+            playbackController.replaceTrackInQueue(oldUri, updated)
+        }
+    }
+
+    suspend fun replaceTrackWithLocalFile(track: Track, uri: Uri): Result<Track> {
+        trackPreviewPlayer.stop()
+        val oldUri = track.uri
+        return libraryRepository.replaceTrackFile(
+            existingTrack = track,
+            newUri = uri,
+            newSource = TrackSource.LOCAL_FILE,
+            folderName = "Imported"
+        ).onSuccess { updated ->
+            playbackController.replaceTrackInQueue(oldUri, updated)
+        }
+    }
+
+    suspend fun toggleReplacementPreview(item: OnlineSearchResult) {
+        if (trackPreviewPlayer.playingKey.value == item.videoUrl) {
+            trackPreviewPlayer.stop()
+            return
+        }
+        val streamTrack = trackDownloadManager.resolveOnlineStreamForPlayback(item).getOrNull() ?: return
+        trackPreviewPlayer.play(item.videoUrl, streamTrack)
+    }
+
+    fun stopReplacementPreview() {
+        trackPreviewPlayer.stop()
+    }
+
     val currentTrackUri: StateFlow<String?> = playbackController.state
-        .combine(MutableStateFlow(Unit)) { st, _ -> st.currentTrack?.uri }
+        .map { it.currentTrack?.uri }
+        .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     val isPlaying: StateFlow<Boolean> = playbackController.state
-        .combine(MutableStateFlow(Unit)) { st, _ -> st.isPlaying }
+        .map { it.isPlaying }
+        .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
 
     val uiState: StateFlow<LibraryUiState> = combine(
@@ -418,7 +480,9 @@ class LibraryViewModel @Inject constructor(
             SortOrder.TITLE -> filteredTracks.sortedBy { it.title.lowercase() }
             SortOrder.ARTIST -> filteredTracks.sortedWith(compareBy({ it.artist.lowercase() }, { it.title.lowercase() }))
             SortOrder.ALBUM -> filteredTracks.sortedWith(compareBy({ it.album.lowercase() }, { it.trackNumber }))
-            SortOrder.DATE_ADDED -> filteredTracks.sortedByDescending { it.dateAddedSec }
+            SortOrder.DATE_ADDED -> filteredTracks.sortedWith(
+                compareByDescending<Track> { it.dateAddedSec }.thenByDescending { it.id }
+            )
             SortOrder.DURATION -> filteredTracks.sortedByDescending { it.durationMs }
         }
         LibraryUiState(
@@ -437,7 +501,8 @@ class LibraryViewModel @Inject constructor(
             sortOrder = sort,
             isScanning = scanning
         )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), LibraryUiState())
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), LibraryUiState())
 
     fun onSearchChange(query: String) {
         _searchQuery.value = query
@@ -528,6 +593,7 @@ fun LibraryScreen(
     openArtistName: String? = null,
     onOpenArtistConsumed: () -> Unit = {},
     onSearchArtist: (String) -> Unit = {},
+    reselectSignal: Int = 0,
     viewModel: LibraryViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -600,20 +666,73 @@ fun LibraryScreen(
 
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var searchVisible by rememberSaveable { mutableStateOf(false) }
+    val tracksListState = rememberLazyListState()
     var showSortMenu by remember { mutableStateOf(false) }
     var showAddMenu by remember { mutableStateOf(false) }
     var activeDetail by remember { mutableStateOf<LibraryDetail?>(null) }
+
+    LaunchedEffect(reselectSignal) {
+        if (reselectSignal > 0) {
+            viewModel.closeRemoteAlbum()
+            activeDetail = null
+            searchVisible = false
+            viewModel.onSearchChange("")
+            selectedTab = 0
+            tracksListState.animateScrollToItem(0)
+        }
+    }
     var actionTrack by remember { mutableStateOf<Track?>(null) }
     var editingTrack by remember { mutableStateOf<Track?>(null) }
     var editorCoverBytes by remember { mutableStateOf<ByteArray?>(null) }
+    var editorCoverRemoteUrl by remember { mutableStateOf<String?>(null) }
+    var editorCoverCandidates by remember { mutableStateOf<List<CoverArtCandidate>>(emptyList()) }
+    var editorCoverStatusIsError by remember { mutableStateOf(false) }
+    var isDownloadingEditorCover by remember { mutableStateOf(false) }
     var isSearchingEditorCover by remember { mutableStateOf(false) }
     var editorCoverStatus by remember { mutableStateOf<String?>(null) }
+    var replaceTargetTrack by remember { mutableStateOf<Track?>(null) }
+    var replaceResults by remember { mutableStateOf<List<OnlineSearchResult>>(emptyList()) }
+    var isSearchingReplace by remember { mutableStateOf(false) }
+    var replaceError by remember { mutableStateOf<String?>(null) }
+    var replacingResultId by remember { mutableStateOf<String?>(null) }
+    val previewPlayingKey by viewModel.previewPlayingKey.collectAsStateWithLifecycle()
     var playlistPickerTrack by remember { mutableStateOf<Track?>(null) }
     var deleteConfirmTrack by remember { mutableStateOf<Track?>(null) }
     var deleteFileAlso by remember { mutableStateOf(false) }
     val editorSavedMsg = stringResource(DesignR.string.editor_saved)
     val editorCoverFoundMsg = stringResource(DesignR.string.editor_cover_found)
     val editorCoverMissingMsg = stringResource(DesignR.string.editor_cover_not_found)
+    val editorCoversFoundFmt = stringResource(DesignR.string.editor_covers_found)
+    val replaceDoneMsg = stringResource(DesignR.string.replace_done)
+    val replaceFailedMsg = stringResource(DesignR.string.replace_failed)
+
+    val replaceLocalPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val target = replaceTargetTrack
+        if (uri != null && target != null) {
+            scope.launch {
+                val res = viewModel.replaceTrackWithLocalFile(target, uri)
+                replaceTargetTrack = null
+                viewModel.stopReplacementPreview()
+                snackbarHostState.showSnackbar(
+                    if (res.isSuccess) replaceDoneMsg else (res.exceptionOrNull()?.message ?: replaceFailedMsg)
+                )
+            }
+        }
+    }
+
+    val startReplaceSearch: (String) -> Unit = { q ->
+        scope.launch {
+            isSearchingReplace = true
+            replaceError = null
+            viewModel.searchReplacementCandidates(q).fold(
+                onSuccess = { list -> replaceResults = list },
+                onFailure = { err -> replaceError = err.message ?: replaceFailedMsg }
+            )
+            isSearchingReplace = false
+        }
+    }
 
     val galleryCoverPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
@@ -623,6 +742,8 @@ fun LibraryScreen(
                 val bytes = withContext(Dispatchers.IO) { readCompressedCoverBytes(context, uri) }
                 if (bytes != null) {
                     editorCoverBytes = bytes
+                    editorCoverRemoteUrl = null
+                    editorCoverStatusIsError = false
                     editorCoverStatus = editorCoverFoundMsg
                 }
             }
@@ -731,76 +852,52 @@ fun LibraryScreen(
                 TopAppBar(
                     title = { Text(stringResource(R.string.library_title)) },
                     actions = {
-                        DownloadsIconButton(
-                            entries = downloadEntries,
-                            onClick = { showDownloads = true }
-                        )
-                        IconButton(onClick = {
-                            searchVisible = !searchVisible
-                            if (!searchVisible) viewModel.onSearchChange("")
-                        }) {
-                            Icon(
-                                imageVector = if (searchVisible) Icons.Rounded.Close else Icons.Rounded.Search,
-                                contentDescription = stringResource(R.string.search_desc)
-                            )
-                        }
-                        Box {
-                            IconButton(onClick = { showSortMenu = true }) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.Sort,
-                                    contentDescription = stringResource(R.string.sort_desc)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(end = 10.dp)
+                        ) {
+                            if (downloadEntries.isNotEmpty()) {
+                                DownloadsIconButton(
+                                    entries = downloadEntries,
+                                    onClick = { showDownloads = true }
                                 )
                             }
-                            DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
-                                listOf(
-                                    SortOrder.TITLE to R.string.sort_title,
-                                    SortOrder.ARTIST to R.string.sort_artist,
-                                    SortOrder.ALBUM to R.string.sort_album,
-                                    SortOrder.DATE_ADDED to R.string.sort_date,
-                                    SortOrder.DURATION to R.string.sort_duration
-                                ).forEach { (order, labelRes) ->
+                            Box {
+                                ExpressiveIconButton(
+                                    icon = Icons.Rounded.Add,
+                                    contentDescription = stringResource(DesignR.string.action_add),
+                                    active = showAddMenu,
+                                    tonal = true,
+                                    size = 40.dp,
+                                    onClick = { showAddMenu = true }
+                                )
+                                DropdownMenu(expanded = showAddMenu, onDismissRequest = { showAddMenu = false }) {
                                     DropdownMenuItem(
-                                        text = { Text(stringResource(labelRes)) },
+                                        leadingIcon = { Icon(Icons.Rounded.UploadFile, contentDescription = null) },
+                                        text = { Text(stringResource(R.string.add_files)) },
                                         onClick = {
-                                            viewModel.onSortChange(order)
-                                            showSortMenu = false
+                                            showAddMenu = false
+                                            filesPicker.launch(arrayOf("audio/*"))
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        leadingIcon = { Icon(Icons.Rounded.CreateNewFolder, contentDescription = null) },
+                                        text = { Text(stringResource(R.string.add_folder)) },
+                                        onClick = {
+                                            showAddMenu = false
+                                            folderPicker.launch(null)
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        leadingIcon = { Icon(Icons.Rounded.Refresh, contentDescription = null) },
+                                        text = { Text(stringResource(R.string.rescan_library)) },
+                                        onClick = {
+                                            showAddMenu = false
+                                            viewModel.syncLibrary()
                                         }
                                     )
                                 }
-                            }
-                        }
-                        Box {
-                            IconButton(onClick = { showAddMenu = true }) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Add,
-                                    contentDescription = stringResource(DesignR.string.action_add)
-                                )
-                            }
-                            DropdownMenu(expanded = showAddMenu, onDismissRequest = { showAddMenu = false }) {
-                                DropdownMenuItem(
-                                    leadingIcon = { Icon(Icons.Rounded.UploadFile, contentDescription = null) },
-                                    text = { Text(stringResource(R.string.add_files)) },
-                                    onClick = {
-                                        showAddMenu = false
-                                        filesPicker.launch(arrayOf("audio/*"))
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    leadingIcon = { Icon(Icons.Rounded.CreateNewFolder, contentDescription = null) },
-                                    text = { Text(stringResource(R.string.add_folder)) },
-                                    onClick = {
-                                        showAddMenu = false
-                                        folderPicker.launch(null)
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    leadingIcon = { Icon(Icons.Rounded.Refresh, contentDescription = null) },
-                                    text = { Text(stringResource(R.string.rescan_library)) },
-                                    onClick = {
-                                        showAddMenu = false
-                                        viewModel.syncLibrary()
-                                    }
-                                )
                             }
                         }
                     }
@@ -817,23 +914,11 @@ fun LibraryScreen(
                 }
 
                 AnimatedVisibility(visible = searchVisible) {
-                    OutlinedTextField(
+                    ExpressiveSearchField(
                         value = state.searchQuery,
                         onValueChange = viewModel::onSearchChange,
-                        placeholder = { Text(stringResource(R.string.search_hint)) },
-                        singleLine = true,
-                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                        trailingIcon = {
-                            if (state.searchQuery.isNotEmpty()) {
-                                IconButton(onClick = { viewModel.onSearchChange("") }) {
-                                    Icon(Icons.Rounded.Close, contentDescription = null)
-                                }
-                            }
-                        },
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 6.dp)
+                        placeholder = stringResource(R.string.search_hint),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
                     )
                 }
 
@@ -851,21 +936,92 @@ fun LibraryScreen(
                         items = chips,
                         key = { _, pair -> pair.first }
                     ) { _, (tabIndex, labelRes) ->
-                        FilterChip(
+                        ExpressiveFilterChip(
                             selected = selectedTab == tabIndex,
+                            label = stringResource(labelRes),
                             onClick = { selectedTab = tabIndex },
-                            label = { Text(stringResource(labelRes)) },
                             leadingIcon = if (tabIndex == 4) {
-                                {
-                                    Icon(
-                                        imageVector = if (selectedTab == 4) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
+                                if (selectedTab == 4) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder
                             } else null
                         )
                     }
+                }
+
+                val currentHomeSortLabel = stringResource(
+                    when (state.sortOrder) {
+                        SortOrder.TITLE -> R.string.sort_title
+                        SortOrder.ARTIST -> R.string.sort_artist
+                        SortOrder.ALBUM -> R.string.sort_album
+                        SortOrder.DATE_ADDED -> R.string.sort_date
+                        SortOrder.DURATION -> R.string.sort_duration
+                    }
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (selectedTab == 0) {
+                        Box {
+                            Surface(
+                                onClick = { showSortMenu = true },
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.78f),
+                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = currentHomeSortLabel,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        maxLines = 1
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                            DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
+                                listOf(
+                                    SortOrder.DATE_ADDED to R.string.sort_date,
+                                    SortOrder.TITLE to R.string.sort_title,
+                                    SortOrder.ARTIST to R.string.sort_artist,
+                                    SortOrder.ALBUM to R.string.sort_album,
+                                    SortOrder.DURATION to R.string.sort_duration
+                                ).forEach { (order, labelRes) ->
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(labelRes)) },
+                                        trailingIcon = if (state.sortOrder == order) {
+                                            { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp)) }
+                                        } else null,
+                                        onClick = {
+                                            viewModel.onSortChange(order)
+                                            showSortMenu = false
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    ExpressiveIconButton(
+                        icon = if (searchVisible) Icons.Rounded.Close else Icons.Rounded.Search,
+                        contentDescription = stringResource(R.string.search_desc),
+                        active = searchVisible,
+                        tonal = true,
+                        size = 38.dp,
+                        iconSize = 19.dp,
+                        onClick = {
+                            searchVisible = !searchVisible
+                            if (!searchVisible) viewModel.onSearchChange("")
+                        }
+                    )
                 }
 
                 val listBottomPadding = innerPadding.calculateBottomPadding() + bottomPadding + 16.dp
@@ -873,17 +1029,18 @@ fun LibraryScreen(
                 when (selectedTab) {
                     0, 4 -> {
                         val favoritesOnly = selectedTab == 4
-                        val visibleTracks = if (favoritesOnly) {
-                            state.tracks.filter { it.isFavorite }
-                        } else {
-                            state.tracks
+                        val visibleTracks = remember(state.tracks, favoritesOnly) {
+                            if (favoritesOnly) state.tracks.filter { it.isFavorite } else state.tracks
                         }
-                        val recentTracks = if (state.searchQuery.isEmpty() && !favoritesOnly && state.tracks.size >= 3) {
-                            state.tracks.sortedByDescending { it.dateAddedSec }.take(10)
-                        } else {
-                            emptyList()
+                        val recentTracks = remember(state.tracks, state.searchQuery, favoritesOnly) {
+                            if (state.searchQuery.isEmpty() && !favoritesOnly && state.tracks.size >= 3) {
+                                state.tracks.sortedByDescending { it.dateAddedSec }.take(10)
+                            } else {
+                                emptyList()
+                            }
                         }
                         LazyColumn(
+                            state = tracksListState,
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(top = 4.dp, bottom = listBottomPadding)
                         ) {
@@ -908,7 +1065,9 @@ fun LibraryScreen(
 
                             if (visibleTracks.isNotEmpty()) {
                                 item(key = "home_hero", contentType = "hero") {
-                                    val latestTrack = state.tracks.maxByOrNull { it.dateAddedSec } ?: visibleTracks.first()
+                                    val latestTrack = remember(state.tracks, visibleTracks) {
+                                        state.tracks.maxByOrNull { it.dateAddedSec } ?: visibleTracks.first()
+                                    }
                                     val hour = remember { Calendar.getInstance().get(Calendar.HOUR_OF_DAY) }
                                     val greetingRes = when (hour) {
                                         in 5..11 -> R.string.greeting_morning
@@ -951,20 +1110,25 @@ fun LibraryScreen(
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
                                                 Spacer(modifier = Modifier.height(12.dp))
-                                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                    Button(
-                                                        onClick = { viewModel.playbackController.playQueue(visibleTracks, 0) }
-                                                    ) {
-                                                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                                                        Spacer(modifier = Modifier.width(4.dp))
-                                                        Text(stringResource(R.string.action_listen))
-                                                    }
-                                                    FilledTonalButton(
-                                                        onClick = { viewModel.playbackController.playQueue(visibleTracks, 0, startShuffled = true) }
-                                                    ) {
-                                                        Icon(Icons.Rounded.Shuffle, contentDescription = null, modifier = Modifier.size(18.dp))
-                                                    }
-                                                }
+                                                ExpressiveConnectedButtonGroup(
+                                                    height = 48.dp,
+                                                    items = listOf(
+                                                        ExpressiveActionButton(
+                                                            icon = Icons.Rounded.Shuffle,
+                                                            contentDescription = stringResource(DesignR.string.action_shuffle),
+                                                            weight = 1f,
+                                                            onClick = { viewModel.playbackController.playQueue(visibleTracks, 0, startShuffled = true) }
+                                                        ),
+                                                        ExpressiveActionButton(
+                                                            icon = Icons.Rounded.PlayArrow,
+                                                            contentDescription = stringResource(R.string.action_listen),
+                                                            label = stringResource(R.string.action_listen),
+                                                            weight = 2.1f,
+                                                            isPrimary = true,
+                                                            onClick = { viewModel.playbackController.playQueue(visibleTracks, 0) }
+                                                        )
+                                                    )
+                                                )
                                             }
                                             Spacer(modifier = Modifier.width(12.dp))
                                             ArtworkImage(
@@ -1367,9 +1531,23 @@ fun LibraryScreen(
                     headlineContent = { Text(stringResource(R.string.action_edit_track)) },
                     modifier = Modifier.clickable {
                         editorCoverBytes = null
+                        editorCoverRemoteUrl = null
+                        editorCoverCandidates = emptyList()
                         editorCoverStatus = null
+                        editorCoverStatusIsError = false
                         editingTrack = track
                         actionTrack = null
+                    }
+                )
+                ListItem(
+                    leadingContent = { Icon(Icons.Rounded.SwapHoriz, contentDescription = null) },
+                    headlineContent = { Text(stringResource(DesignR.string.replace_title)) },
+                    modifier = Modifier.clickable {
+                        replaceResults = emptyList()
+                        replaceError = null
+                        replaceTargetTrack = track
+                        actionTrack = null
+                        startReplaceSearch("${track.artist} ${track.title}".trim())
                     }
                 )
                 ListItem(
@@ -1470,27 +1648,91 @@ fun LibraryScreen(
             pickedCoverBytes = editorCoverBytes,
             isSearchingCover = isSearchingEditorCover,
             coverStatusMessage = editorCoverStatus,
+            coverCandidates = editorCoverCandidates,
+            selectedCoverUrl = editorCoverRemoteUrl,
+            coverStatusIsError = editorCoverStatusIsError,
+            isDownloadingCoverCandidate = isDownloadingEditorCover,
             onPickCoverFromGallery = { galleryCoverPicker.launch("image/*") },
             onSearchCoverOnline = { editTitle, editArtist ->
                 scope.launch {
                     isSearchingEditorCover = true
                     editorCoverStatus = null
-                    val bytes = viewModel.searchCoverBytes(editTitle, editArtist)
-                    isSearchingEditorCover = false
-                    if (bytes != null) {
-                        editorCoverBytes = bytes
-                        editorCoverStatus = editorCoverFoundMsg
-                    } else {
-                        editorCoverStatus = editorCoverMissingMsg
+                    editorCoverStatusIsError = false
+                    editorCoverCandidates = emptyList()
+                    when (val res = viewModel.searchCoverCandidates(editTitle, editArtist)) {
+                        is MetadataLookupResult.Success -> {
+                            val list = res.data
+                            if (list.size == 1) {
+                                val only = list.first()
+                                isDownloadingEditorCover = true
+                                when (val dl = viewModel.downloadCoverBytesDetailed(only.coverUrl)) {
+                                    is MetadataLookupResult.Success -> {
+                                        editorCoverBytes = dl.data
+                                        editorCoverRemoteUrl = only.coverUrl
+                                        editorCoverStatusIsError = false
+                                        editorCoverStatus = editorCoverFoundMsg
+                                    }
+                                    is MetadataLookupResult.Failure -> {
+                                        editorCoverStatusIsError = true
+                                        editorCoverStatus = context.formatMetadataLookupError(dl, editorCoverMissingMsg)
+                                    }
+                                }
+                                isDownloadingEditorCover = false
+                            } else {
+                                editorCoverCandidates = list
+                                editorCoverStatusIsError = false
+                                editorCoverStatus = editorCoversFoundFmt.format(list.size)
+                            }
+                        }
+                        is MetadataLookupResult.Failure -> {
+                            editorCoverStatusIsError = true
+                            editorCoverStatus = context.formatMetadataLookupError(res, editorCoverMissingMsg)
+                        }
                     }
+                    isSearchingEditorCover = false
                 }
+            },
+            onSelectCoverCandidate = { candidate ->
+                scope.launch {
+                    editorCoverRemoteUrl = candidate.coverUrl
+                    isDownloadingEditorCover = true
+                    when (val dl = viewModel.downloadCoverBytesDetailed(candidate.coverUrl)) {
+                        is MetadataLookupResult.Success -> {
+                            editorCoverBytes = dl.data
+                            editorCoverStatusIsError = false
+                            editorCoverStatus = editorCoverFoundMsg
+                        }
+                        is MetadataLookupResult.Failure -> {
+                            editorCoverStatusIsError = true
+                            editorCoverStatus = context.formatMetadataLookupError(dl, editorCoverMissingMsg)
+                        }
+                    }
+                    isDownloadingEditorCover = false
+                }
+            },
+            onReplaceAudioClick = {
+                editingTrack = null
+                replaceResults = emptyList()
+                replaceError = null
+                replaceTargetTrack = target
+                startReplaceSearch("${target.artist} ${target.title}".trim())
             },
             onSave = { newTitle, newArtist, newAlbum ->
                 scope.launch {
-                    val ok = viewModel.saveTrackEdits(target, newTitle, newArtist, newAlbum, editorCoverBytes)
+                    val ok = viewModel.saveTrackEdits(
+                        target,
+                        newTitle,
+                        newArtist,
+                        newAlbum,
+                        editorCoverBytes,
+                        editorCoverRemoteUrl
+                    )
                     editingTrack = null
                     editorCoverBytes = null
+                    editorCoverRemoteUrl = null
+                    editorCoverCandidates = emptyList()
                     editorCoverStatus = null
+                    editorCoverStatusIsError = false
                     if (ok) {
                         snackbarHostState.showSnackbar(editorSavedMsg)
                     }
@@ -1499,7 +1741,43 @@ fun LibraryScreen(
             onDismiss = {
                 editingTrack = null
                 editorCoverBytes = null
+                editorCoverRemoteUrl = null
+                editorCoverCandidates = emptyList()
                 editorCoverStatus = null
+                editorCoverStatusIsError = false
+            }
+        )
+    }
+
+    replaceTargetTrack?.let { target ->
+        ReplaceTrackSheet(
+            track = target,
+            results = replaceResults,
+            isSearching = isSearchingReplace,
+            errorMessage = replaceError,
+            replacingResultId = replacingResultId,
+            previewingResultId = previewPlayingKey,
+            onSearch = startReplaceSearch,
+            onPickLocalFile = { replaceLocalPicker.launch(arrayOf("audio/*")) },
+            onSelectResult = { item ->
+                scope.launch {
+                    replacingResultId = item.videoUrl
+                    val res = viewModel.replaceTrackAudio(target, item)
+                    replacingResultId = null
+                    if (res.isSuccess) {
+                        replaceTargetTrack = null
+                        snackbarHostState.showSnackbar(replaceDoneMsg)
+                    } else {
+                        replaceError = res.exceptionOrNull()?.message ?: replaceFailedMsg
+                    }
+                }
+            },
+            onTogglePreview = { item ->
+                scope.launch { viewModel.toggleReplacementPreview(item) }
+            },
+            onDismiss = {
+                viewModel.stopReplacementPreview()
+                replaceTargetTrack = null
             }
         )
     }
@@ -1612,12 +1890,14 @@ private fun LibraryDetailView(
             TopAppBar(
                 title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = stringResource(DesignR.string.action_back)
-                        )
-                    }
+                    ExpressiveIconButton(
+                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = stringResource(DesignR.string.action_back),
+                        tonal = true,
+                        size = 40.dp,
+                        onClick = onBack,
+                        modifier = Modifier.padding(start = 8.dp, end = 4.dp)
+                    )
                 }
             )
         }
@@ -1651,26 +1931,41 @@ private fun LibraryDetailView(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(modifier = Modifier.height(16.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Button(onClick = onPlayAll, enabled = tracks.isNotEmpty()) {
-                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(stringResource(DesignR.string.action_play))
+                    val detailActions = buildList {
+                        if (onFindMore != null) {
+                            add(
+                                ExpressiveActionButton(
+                                    icon = Icons.Rounded.Search,
+                                    contentDescription = stringResource(R.string.artist_find_tracks),
+                                    weight = 1f,
+                                    onClick = onFindMore
+                                )
+                            )
                         }
-                        FilledTonalButton(onClick = onShuffleAll, enabled = tracks.isNotEmpty()) {
-                            Icon(Icons.Rounded.Shuffle, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(stringResource(DesignR.string.action_shuffle))
-                        }
+                        add(
+                            ExpressiveActionButton(
+                                icon = Icons.Rounded.Shuffle,
+                                contentDescription = stringResource(DesignR.string.action_shuffle),
+                                weight = 1f,
+                                enabled = tracks.isNotEmpty(),
+                                onClick = onShuffleAll
+                            )
+                        )
+                        add(
+                            ExpressiveActionButton(
+                                icon = Icons.Rounded.PlayArrow,
+                                contentDescription = stringResource(DesignR.string.action_play),
+                                weight = 2.2f,
+                                isPrimary = true,
+                                enabled = tracks.isNotEmpty(),
+                                onClick = onPlayAll
+                            )
+                        )
                     }
-                    if (onFindMore != null) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        OutlinedButton(onClick = onFindMore) {
-                            Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(stringResource(R.string.artist_find_tracks))
-                        }
-                    }
+                    ExpressiveConnectedButtonGroup(
+                        items = detailActions,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             }
 

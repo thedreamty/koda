@@ -56,4 +56,22 @@ class QueueShuffleHelperTest {
         )
         assertEquals(2, curIdx)
     }
+
+    @Test
+    fun shuffleUpcomingKeepsPlayedAndCurrentInPlace() {
+        val queue = (1L..12L).map { track(it) }
+        val shuffled = QueueShuffleHelper.shuffleUpcoming(queue, currentIndex = 4, random = Random(99))
+
+        assertEquals(queue.size, shuffled.size)
+        assertEquals(queue.take(5).map { it.uri }, shuffled.take(5).map { it.uri })
+        assertEquals(queue.drop(5).map { it.uri }.toSet(), shuffled.drop(5).map { it.uri }.toSet())
+        assertNotEquals(queue.drop(5).map { it.uri }, shuffled.drop(5).map { it.uri })
+    }
+
+    @Test
+    fun shuffleUpcomingAtLastTrackLeavesQueueUnchanged() {
+        val queue = (1L..4L).map { track(it) }
+        val shuffled = QueueShuffleHelper.shuffleUpcoming(queue, currentIndex = 3, random = Random(7))
+        assertEquals(queue.map { it.uri }, shuffled.map { it.uri })
+    }
 }

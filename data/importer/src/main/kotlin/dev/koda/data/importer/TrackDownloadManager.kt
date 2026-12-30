@@ -1,5 +1,6 @@
 package dev.koda.data.importer
 
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.media.MediaCodec
@@ -61,8 +62,10 @@ class TrackDownloadManager @Inject constructor(
     private val youTubeAudioEngine: YouTubeAudioEngine,
     private val audiusResolver: AudiusTrackResolver,
     private val dysprixImportProvider: DysprixImportProvider,
+    private val yandexMusicImportProvider: YandexMusicImportProvider,
     private val coverArtResolver: CoverArtResolver,
-    private val lyricsResolver: LrclibLyricsResolver
+    private val lyricsResolver: LrclibLyricsResolver,
+    private val artistInfoResolver: ArtistInfoResolver
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val expressSemaphore = Semaphore(2)
@@ -72,6 +75,7 @@ class TrackDownloadManager @Inject constructor(
     private val jobsByKey = ConcurrentHashMap<String, Job>()
     private val requestsByKey = ConcurrentHashMap<String, DownloadRequest>()
     private val callbacksByKey = ConcurrentHashMap<String, suspend (DownloadRequest, Track) -> Unit>()
+    private val activeDownloadDedupKeys = ConcurrentHashMap.newKeySet<String>()
     private val coverClient: OkHttpClient by lazy {
         httpClient.newBuilder()
             .connectTimeout(6, TimeUnit.SECONDS)
@@ -327,11 +331,41 @@ class TrackDownloadManager @Inject constructor(
                 else Result.failure(Exception("Dysprix API key is missing."))
             }
             val settings = settingsRepository.settings.first()
+            if (item.videoUrl.startsWith(YandexMusicImportProvider.TRACK_SCHEME_PREFIX)) {
+                val trackId = item.videoUrl.removePrefix(YandexMusicImportProvider.TRACK_SCHEME_PREFIX)
+                val direct = yandexMusicImportProvider.resolveDirectTrack(
+                    trackId = trackId,
+                    title = item.title,
+                    artist = item.artist,
+                    coverUrl = item.thumbnailUrl,
+                    highQuality = settings.highAudioQuality
+                ) ?: return@withContext Result.failure(Exception("Could not load Yandex Music stream."))
+                val syntheticId = -abs(item.videoUrl.hashCode()).toLong().coerceAtLeast(1L)
+                return@withContext Result.success(
+                    Track(
+                        id = syntheticId,
+                        uri = direct.downloadUrl,
+                        title = item.title,
+                        artist = item.artist,
+                        album = "",
+                        albumId = 0L,
+                        artworkUri = direct.coverUrl ?: item.thumbnailUrl,
+                        durationMs = item.durationMs,
+                        mimeType = "audio/mpeg",
+                        source = TrackSource.DOWNLOADED
+                    )
+                )
+            }
             val candidate = youTubeAudioEngine.resolveAudioStream(
                 videoUrl = item.videoUrl,
                 title = item.title,
                 artist = item.artist,
                 coverUrl = item.thumbnailUrl,
+                highQuality = settings.highAudioQuality
+            ) ?: yandexMusicImportProvider.searchDirectAudioCandidate(
+                title = item.title,
+                artist = item.artist,
+                durationMs = item.durationMs.takeIf { it > 0L },
                 highQuality = settings.highAudioQuality
             ) ?: youTubeAudioEngine.searchAndResolveBestMatch(
                 title = item.title,
@@ -382,6 +416,34 @@ class TrackDownloadManager @Inject constructor(
         }
         updateState(request.key, TrackDownloadState.Searching)
 
+        val dedupKey = libraryRepository.trackDedupKey(request.title, request.artist)
+        var acquiredDedupKey = false
+        if (dedupKey != "|") {
+            if (!activeDownloadDedupKeys.add(dedupKey)) {
+                var waitedMs = 0L
+                while (dedupKey in activeDownloadDedupKeys && waitedMs < 45_000L) {
+                    delay(250L)
+                    waitedMs += 250L
+                }
+                val afterWait = libraryRepository.findDuplicateTrack(
+                    title = request.title,
+                    artist = request.artist,
+                    durationMs = request.durationMs
+                )
+                if (afterWait != null) {
+                    request.linkEntryId?.let { entryId ->
+                        libraryRepository.linkEntryToTrack(entryId, afterWait.id)
+                    }
+                    updateState(request.key, TrackDownloadState.Done("Saved"))
+                    return@withContext Result.success(afterWait)
+                }
+                acquiredDedupKey = activeDownloadDedupKeys.add(dedupKey)
+            } else {
+                acquiredDedupKey = true
+            }
+        }
+
+        try {
         // Deduplicate before searching or downloading online.
         val existing = libraryRepository.findDuplicateTrack(
             title = request.title,
@@ -409,12 +471,20 @@ class TrackDownloadManager @Inject constructor(
 
             val directUrl = request.directVideoUrl
             val isDysprixDirect = directUrl?.startsWith(DysprixImportProvider.TRACK_SCHEME_PREFIX) == true
+            val isYandexDirect = directUrl?.startsWith(YandexMusicImportProvider.TRACK_SCHEME_PREFIX) == true
             val initialCandidate = when {
                 isDysprixDirect -> dysprixImportProvider.resolveDirectTrack(
                     trackId = directUrl!!.removePrefix(DysprixImportProvider.TRACK_SCHEME_PREFIX),
                     title = request.title,
                     artist = request.artist,
                     coverUrl = request.coverUrl
+                )
+                isYandexDirect -> yandexMusicImportProvider.resolveDirectTrack(
+                    trackId = directUrl!!.removePrefix(YandexMusicImportProvider.TRACK_SCHEME_PREFIX),
+                    title = request.title,
+                    artist = request.artist,
+                    coverUrl = request.coverUrl,
+                    highQuality = settings.highAudioQuality
                 )
                 !directUrl.isNullOrBlank() -> youTubeAudioEngine.resolveAudioStream(
                     videoUrl = directUrl,
@@ -426,6 +496,11 @@ class TrackDownloadManager @Inject constructor(
                     title = request.title,
                     artist = request.artist,
                     durationMs = request.durationMs
+                ) ?: yandexMusicImportProvider.searchDirectAudioCandidate(
+                    title = request.title,
+                    artist = request.artist,
+                    durationMs = request.durationMs,
+                    highQuality = settings.highAudioQuality
                 ) ?: youTubeAudioEngine.searchAndResolveBestMatch(
                     title = request.title,
                     artist = request.artist,
@@ -441,6 +516,11 @@ class TrackDownloadManager @Inject constructor(
                     title = request.title,
                     artist = request.artist,
                     durationMs = request.durationMs
+                ) ?: yandexMusicImportProvider.searchDirectAudioCandidate(
+                    title = request.title,
+                    artist = request.artist,
+                    durationMs = request.durationMs,
+                    highQuality = settings.highAudioQuality
                 ) ?: youTubeAudioEngine.searchAndResolveBestMatch(
                     title = request.title,
                     artist = request.artist,
@@ -457,6 +537,11 @@ class TrackDownloadManager @Inject constructor(
             if (initialCandidate == null) {
                 enrichedArtDeferred.cancel()
                 lyricsDeferred.cancel()
+                if (youTubeAudioEngine.isYouTubeTemporarilyBlocked()) {
+                    Log.w(TAG, "YouTube blocked IP while searching: ${request.artist} - ${request.title}")
+                    updateState(request.key, TrackDownloadState.Failed("YouTube blocked IP"))
+                    return@coroutineScope Result.failure(Exception("YouTube blocked IP"))
+                }
                 Log.w(TAG, "Not found: ${request.artist} - ${request.title}")
                 updateState(request.key, TrackDownloadState.NotFound)
                 return@coroutineScope Result.failure(Exception("Track not found."))
@@ -502,11 +587,16 @@ class TrackDownloadManager @Inject constructor(
                 } else {
                     request.coverUrl ?: candidate.coverUrl
                 }
-                val coverBytes = withTimeoutOrNull(12_000L) {
-                    coverArtResolver.downloadBestCoverBytes(
-                        primaryUrl = primaryCoverUrl,
-                        fallbackUrl = fallbackCoverUrl
-                    )
+                val persistCovers = settings.saveArtworkLocally
+                val coverBytes = if (persistCovers) {
+                    withTimeoutOrNull(12_000L) {
+                        coverArtResolver.downloadBestCoverBytes(
+                            primaryUrl = primaryCoverUrl,
+                            fallbackUrl = fallbackCoverUrl
+                        )
+                    }
+                } else {
+                    null
                 }
                 val lyrics = candidate.directLyrics?.takeIf { it.isNotBlank() }
                     ?: withTimeoutOrNull(2_500L) { lyricsDeferred.await() }
@@ -517,11 +607,19 @@ class TrackDownloadManager @Inject constructor(
                     album = request.album ?: enrichedArt?.album,
                     fallbackDurationMs = exactDurationMs?.takeIf { it > 0L } ?: request.durationMs,
                     coverBytes = coverBytes,
-                    lyrics = lyrics
+                    lyrics = lyrics,
+                    persistCoverLocally = persistCovers,
+                    remoteArtworkUrl = primaryCoverUrl ?: fallbackCoverUrl
                 ) ?: run {
                     Log.w(TAG, "Index failed: $savedUri")
                     updateState(request.key, TrackDownloadState.Failed("Indexing failed"))
                     return@coroutineScope Result.failure(Exception("Indexing failed."))
+                }
+
+                if (persistCovers && request.artist.isNotBlank()) {
+                    scope.launch {
+                        runCatching { artistInfoResolver.getArtistProfile(request.artist) }
+                    }
                 }
 
                 val linkEntryId = request.linkEntryId
@@ -538,6 +636,98 @@ class TrackDownloadManager @Inject constructor(
                 Result.failure(e)
             }
         }
+        } finally {
+            if (acquiredDedupKey) {
+                activeDownloadDedupKeys.remove(dedupKey)
+            }
+        }
+    }
+
+    suspend fun searchReplacementCandidates(query: String): Result<List<OnlineSearchResult>> =
+        withContext(Dispatchers.IO) {
+            val trimmed = query.trim()
+            if (trimmed.isEmpty()) return@withContext Result.success(emptyList())
+            val auth = settingsRepository.serviceAuth.first()
+            val combined = LinkedHashMap<String, OnlineSearchResult>()
+            var lastError: Throwable? = null
+            if (auth.dysprixApiKey.isNotBlank()) {
+                runCatching { dysprixImportProvider.searchCatalog(trimmed) }
+                    .onSuccess { list -> list.forEach { combined.putIfAbsent(it.videoUrl, it) } }
+                    .onFailure { lastError = it }
+            }
+            if (auth.yandexToken.isNotBlank()) {
+                runCatching { yandexMusicImportProvider.searchCatalog(trimmed) }
+                    .onSuccess { list -> list.forEach { combined.putIfAbsent(it.videoUrl, it) } }
+                    .onFailure { lastError = it }
+            }
+            youTubeAudioEngine.searchTracks(trimmed, limit = 20).fold(
+                onSuccess = { list -> list.forEach { combined.putIfAbsent(it.videoUrl, it) } },
+                onFailure = { if (combined.isEmpty()) lastError = it }
+            )
+            if (combined.isEmpty() && lastError != null) {
+                Result.failure(lastError)
+            } else {
+                Result.success(combined.values.toList())
+            }
+        }
+
+    suspend fun replaceTrackAudio(
+        existingTrack: Track,
+        selected: OnlineSearchResult
+    ): Result<Track> = withContext(Dispatchers.IO) {
+        val settings = settingsRepository.settings.first()
+        val isDysprixDirect = selected.videoUrl.startsWith(DysprixImportProvider.TRACK_SCHEME_PREFIX)
+        val isYandexDirect = selected.videoUrl.startsWith(YandexMusicImportProvider.TRACK_SCHEME_PREFIX)
+        val candidate = when {
+            isDysprixDirect -> dysprixImportProvider.resolveDirectTrack(
+                trackId = selected.videoUrl.removePrefix(DysprixImportProvider.TRACK_SCHEME_PREFIX),
+                title = existingTrack.title,
+                artist = existingTrack.artist,
+                coverUrl = selected.thumbnailUrl
+            )
+            isYandexDirect -> yandexMusicImportProvider.resolveDirectTrack(
+                trackId = selected.videoUrl.removePrefix(YandexMusicImportProvider.TRACK_SCHEME_PREFIX),
+                title = existingTrack.title,
+                artist = existingTrack.artist,
+                coverUrl = selected.thumbnailUrl,
+                highQuality = settings.highAudioQuality
+            )
+            else -> youTubeAudioEngine.resolveAudioStream(
+                videoUrl = selected.videoUrl,
+                title = existingTrack.title,
+                artist = existingTrack.artist,
+                coverUrl = selected.thumbnailUrl,
+                highQuality = settings.highAudioQuality
+            )
+        } ?: return@withContext Result.failure(Exception("Could not extract audio stream."))
+
+        val nowSuffix = "r${System.currentTimeMillis() % 100_000L}"
+        val replaceKey = "replace_${existingTrack.id}_${System.currentTimeMillis()}"
+        val request = DownloadRequest(
+            key = replaceKey,
+            title = existingTrack.title,
+            artist = existingTrack.artist,
+            album = existingTrack.album.ifBlank { null },
+            durationMs = selected.durationMs.takeIf { it > 0L },
+            directVideoUrl = selected.videoUrl,
+            coverUrl = selected.thumbnailUrl
+        )
+        val saved = runCatching {
+            streamToDeviceStorage(candidate, request, fileNameSuffix = nowSuffix)
+        }.getOrNull()
+            ?: return@withContext Result.failure(Exception("Could not save audio file."))
+        val (savedUri, exactDurationMs) = saved
+        val replaced = libraryRepository.replaceTrackFile(
+            existingTrack = existingTrack,
+            newUri = savedUri,
+            newSource = TrackSource.DOWNLOADED,
+            folderName = "Koda",
+            fallbackDurationMs = exactDurationMs ?: selected.durationMs.takeIf { it > 0L }
+        )
+        if (replaced.isFailure) {
+            runCatching { context.contentResolver.delete(savedUri, null, null) }
+        }
+        replaced
     }
 
     fun clearStatus(key: String) {
@@ -581,9 +771,13 @@ class TrackDownloadManager @Inject constructor(
         }.getOrNull()
     }
 
-    private fun streamToDeviceStorage(candidate: ResolvedAudioCandidate, request: DownloadRequest): Pair<Uri, Long?>? {
+    private suspend fun streamToDeviceStorage(
+        candidate: ResolvedAudioCandidate,
+        request: DownloadRequest,
+        fileNameSuffix: String? = null
+    ): Pair<Uri, Long?>? {
         val ext = candidate.extension.lowercase().ifBlank { "m4a" }
-        val safeFileName = sanitizeFileName("${request.artist.ifBlank { "Track" }} - ${request.title}") + ".$ext"
+        val safeFileName = buildSafeTrackFileName(request.artist, request.title, fileNameSuffix) + ".$ext"
         val mime = when (ext) {
             "m4a" -> "audio/mp4"
             "webm" -> "audio/webm"
@@ -609,6 +803,28 @@ class TrackDownloadManager @Inject constructor(
             }
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val resolver = context.contentResolver
+                // Clear stale untracked entry with the exact same name so MediaStore doesn't append (1).
+                runCatching {
+                    resolver.query(
+                        MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                        arrayOf(MediaStore.Audio.Media._ID),
+                        "${MediaStore.Audio.Media.RELATIVE_PATH} LIKE ? AND ${MediaStore.Audio.Media.DISPLAY_NAME} = ?",
+                        arrayOf("%Koda%", safeFileName),
+                        null
+                    )?.use { cursor ->
+                        val idCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+                        while (cursor.moveToNext()) {
+                            val existingUri = ContentUris.withAppendedId(
+                                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                                cursor.getLong(idCol)
+                            )
+                            if (libraryRepository.findTrackByUri(existingUri.toString()) == null) {
+                                runCatching { resolver.delete(existingUri, null, null) }
+                            }
+                        }
+                    }
+                }
                 val values = ContentValues().apply {
                     put(MediaStore.Audio.Media.DISPLAY_NAME, safeFileName)
                     put(MediaStore.Audio.Media.TITLE, request.title)
@@ -619,7 +835,6 @@ class TrackDownloadManager @Inject constructor(
                     put(MediaStore.Audio.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MUSIC}/Koda")
                     put(MediaStore.Audio.Media.IS_PENDING, 1)
                 }
-                val resolver = context.contentResolver
                 val uri = resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values) ?: return null
                 var exactDurationMs: Long? = null
                 try {
@@ -864,12 +1079,28 @@ class TrackDownloadManager @Inject constructor(
         output.flush()
     }
 
-    private fun sanitizeFileName(raw: String): String {
-        return raw.replace(Regex("""[\\/:*?"<>|]"""), "_").trim().take(96).ifBlank { "koda_track" }
-    }
-
     companion object {
         private const val TAG = "KodaAudio"
         private const val MAX_NORMAL_WORKERS = 2
     }
+}
+
+internal fun buildSafeTrackFileName(artist: String, title: String, suffix: String? = null): String {
+    val cleanPart: (String) -> String = { raw ->
+        raw.replace(Regex("""[\\/:*?"<>|]"""), "_")
+            .trim()
+            .trimStart('.', ' ')
+            .trimEnd('.', ' ')
+            .replace(Regex("""\s+"""), " ")
+    }
+    val safeArtist = cleanPart(artist.ifBlank { "Track" }).take(44).trimEnd('.', ' ', ',')
+    val safeTitle = cleanPart(title).take(46).trimEnd('.', ' ')
+    val base = when {
+        safeArtist.isNotEmpty() && safeTitle.isNotEmpty() -> "$safeArtist - $safeTitle"
+        safeTitle.isNotEmpty() -> safeTitle
+        safeArtist.isNotEmpty() -> safeArtist
+        else -> "koda_track"
+    }
+    val withSuffix = if (!suffix.isNullOrBlank()) "$base ($suffix)" else base
+    return withSuffix.trimStart('.', ' ').trimEnd('.', ' ').ifBlank { "koda_track" }
 }

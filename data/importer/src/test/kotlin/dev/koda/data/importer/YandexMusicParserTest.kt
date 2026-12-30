@@ -83,4 +83,80 @@ class YandexMusicParserTest {
         assertTrue(result.isFailure)
         assertTrue(result.exceptionOrNull() is ImportException.CaptchaOrBlocked)
     }
+
+    @Test
+    fun parsesSearchTracksAndSkipsUnavailable() {
+        val json = """
+            {
+              "result": {
+                "tracks": {
+                  "results": [
+                    {
+                      "id": 12345,
+                      "available": true,
+                      "title": "ща я далеко",
+                      "durationMs": 129600,
+                      "coverUri": "avatars.yandex.net/get-music-content/1/%%/cover",
+                      "artists": [{"name": "ПОЛМАТЕРИ"}]
+                    },
+                    {
+                      "id": 99999,
+                      "available": false,
+                      "title": "Unavailable",
+                      "artists": [{"name": "Artist"}]
+                    },
+                    {
+                      "id": "67890",
+                      "available": true,
+                      "title": "Lies",
+                      "version": "Radio Edit",
+                      "durationMs": 170586,
+                      "artists": [{"name": "Pale Waves"}]
+                    }
+                  ]
+                }
+              }
+            }
+        """.trimIndent()
+        val items = YandexMusicParser.parseSearchTracks(json)
+        assertEquals(2, items.size)
+        assertEquals("yandex://track/12345", items[0].videoUrl)
+        assertEquals("ща я далеко", items[0].title)
+        assertEquals("ПОЛМАТЕРИ", items[0].artist)
+        assertEquals("Yandex Music", items[0].sourceLabel)
+        assertEquals("https://avatars.yandex.net/get-music-content/1/400x400/cover", items[0].thumbnailUrl)
+        assertEquals("Lies (Radio Edit)", items[1].title)
+    }
+
+    @Test
+    fun parsesDownloadInfoAndFiltersPreviewsAndSignsXml() {
+        val json = """
+            {
+              "result": [
+                {"codec": "mp3", "bitrateInKbps": 192, "downloadInfoUrl": "https://storage.yandex.net/p", "preview": true},
+                {"codec": "mp3", "bitrateInKbps": 320, "downloadInfoUrl": "https://storage.yandex.net/full", "preview": false}
+              ]
+            }
+        """.trimIndent()
+        val list = YandexMusicParser.parseDownloadInfoList(json)
+        assertEquals(1, list.size)
+        assertEquals(320, list[0].bitrateInKbps)
+        assertEquals("https://storage.yandex.net/full", list[0].downloadInfoUrl)
+
+        val xml = """
+            <download-info>
+              <host>s123.storage.yandex.net</host>
+              <path>/get-mp3/abc/track.mp3</path>
+              <ts>1700000000</ts>
+              <s>secret123</s>
+            </download-info>
+        """.trimIndent()
+        val signedUrl = YandexMusicParser.parseDownloadXmlAndSign(xml)
+        assertTrue(signedUrl != null)
+        val expectedInput = "XGRlBW9FXlekgbPrRHuSiAget-mp3/abc/track.mp3secret123"
+        val expectedMd5 = java.security.MessageDigest.getInstance("MD5")
+            .digest(expectedInput.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        assertEquals("https://s123.storage.yandex.net/get-mp3/$expectedMd5/1700000000/get-mp3/abc/track.mp3", signedUrl)
+    }
 }

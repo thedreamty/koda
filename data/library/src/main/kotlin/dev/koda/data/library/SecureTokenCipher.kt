@@ -2,8 +2,9 @@ package dev.koda.data.library
 
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import android.util.Log
+import java.security.InvalidKeyException
 import java.security.KeyStore
-import java.security.SecureRandom
 import java.util.Base64
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -22,14 +23,15 @@ object AesGcmEnvelopeCipher {
     private const val IV_LENGTH_BYTES = 12
     private const val TAG_LENGTH_BITS = 128
 
-    private val secureRandom = SecureRandom()
-
     fun encrypt(plain: String, key: SecretKey): String {
         if (plain.isEmpty()) return ""
-        val iv = ByteArray(IV_LENGTH_BYTES)
-        secureRandom.nextBytes(iv)
         val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(TAG_LENGTH_BITS, iv))
+        // AndroidKeyStore keys require provider-generated IVs when randomized encryption is enabled.
+        cipher.init(Cipher.ENCRYPT_MODE, key)
+        val iv = cipher.iv
+        require(iv != null && iv.size == IV_LENGTH_BYTES) {
+            "Unexpected GCM IV length: ${iv?.size ?: 0}"
+        }
         val ciphertext = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
         val combined = ByteArray(iv.size + ciphertext.size)
         System.arraycopy(iv, 0, combined, 0, iv.size)
@@ -67,8 +69,22 @@ class SecureTokenCipher @Inject constructor() {
 
     fun encrypt(plain: String): String {
         if (plain.isBlank()) return ""
-        val key = getOrCreateKey() ?: return ""
-        return runCatching { AesGcmEnvelopeCipher.encrypt(plain, key) }.getOrDefault("")
+        val key = getOrCreateKey() ?: run {
+            Log.w(TAG, "Keystore key unavailable; cannot encrypt credential.")
+            return ""
+        }
+        return try {
+            AesGcmEnvelopeCipher.encrypt(plain, key)
+        } catch (e: InvalidKeyException) {
+            Log.w(TAG, "Keystore key invalidated; regenerating key and retrying.", e)
+            val regenerated = regenerateKey() ?: return ""
+            runCatching { AesGcmEnvelopeCipher.encrypt(plain, regenerated) }
+                .onFailure { Log.w(TAG, "Retry encryption failed.", it) }
+                .getOrDefault("")
+        } catch (e: Exception) {
+            Log.w(TAG, "Credential encryption failed.", e)
+            ""
+        }
     }
 
     fun decrypt(stored: String?): String {
@@ -76,6 +92,17 @@ class SecureTokenCipher @Inject constructor() {
         if (!stored.startsWith(AesGcmEnvelopeCipher.PREFIX)) return stored
         val key = getOrCreateKey() ?: return ""
         return AesGcmEnvelopeCipher.decrypt(stored, key)
+    }
+
+    private fun regenerateKey(): SecretKey? = synchronized(this) {
+        cachedKey = null
+        runCatching {
+            val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+            if (keyStore.containsAlias(KEY_ALIAS)) {
+                keyStore.deleteEntry(KEY_ALIAS)
+            }
+        }
+        getOrCreateKey()
     }
 
     private fun getOrCreateKey(): SecretKey? {
@@ -104,11 +131,14 @@ class SecureTokenCipher @Inject constructor() {
                     .build()
                 generator.init(spec)
                 generator.generateKey().also { cachedKey = it }
+            }.onFailure {
+                Log.w(TAG, "Failed to get or create keystore key.", it)
             }.getOrNull()
         }
     }
 
     companion object {
+        private const val TAG = "SecureTokenCipher"
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val KEY_ALIAS = "koda_auth_tokens_v1"
     }

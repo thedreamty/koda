@@ -45,4 +45,20 @@
     <string name="playlist_tracks_added_toast">Added %1$d tracks</string>
     <string name="playlist_queued_all_toast">Added %1$d tracks to queue</string>
     <string name="playlist_all_already_in">All library tracks are already in this playlist</string>
+    <string name="refresh_all_covers">Update missing covers</string>
+    <string name="refresh_covers_progress">Covers: %1$d of %2$d</string>
+    <string name="refresh_covers_done">Updated covers: %1$d</string>
+    <string name="refresh_covers_none_missing">All tracks already have covers</string>
+    <string name="refresh_covers_not_found">No new covers found</string>
+    <string name="refresh_covers_stop">Stop</string>
+    <string name="library_tab_title">Library</string>
+    <string name="liked_card_title">Liked</string>
+    <string name="sort_date_added">Date added</string>
+    <string name="sort_name">Name</string>
+    <string name="sort_track_count">Track count</string>
+    <string name="library_search_hint">Search playlists</string>
+    <string name="view_grid">Grid view</string>
+    <string name="view_list">List view</string>
+    <string name="top100_card_title">Top 100</string>
+    <string name="top100_card_sub">Your top songs</string>
 </resources>

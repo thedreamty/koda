@@ -60,7 +60,9 @@ data class Track(
     val dateAddedSec: Long = 0L,
     val source: TrackSource = TrackSource.MEDIA_STORE,
     val isFavorite: Boolean = false,
-    val lyrics: String? = null
+    val lyrics: String? = null,
+    val playCount: Int = 0,
+    val lastPlayedAtMs: Long = 0L
 )
 
 @Immutable
@@ -262,7 +264,46 @@ data class AppSettings(
     val minTrackDurationSec: Int = 10,
     val gaplessPlayback: Boolean = true,
     val highAudioQuality: Boolean = true,
-    val visualizerEnabled: Boolean = false
+    val visualizerEnabled: Boolean = false,
+    val saveArtworkLocally: Boolean = true,
+    val wordByWordLyrics: Boolean = true,
+    val discordRpcEnabled: Boolean = false
+)
+
+sealed interface DiscordRpcStatus {
+    data object Disabled : DiscordRpcStatus
+    data object NotLoggedIn : DiscordRpcStatus
+    data object Connecting : DiscordRpcStatus
+    data class Connected(val username: String) : DiscordRpcStatus
+    data class Error(val message: String) : DiscordRpcStatus
+}
+
+enum class MetadataLookupFailure {
+    NO_INTERNET,
+    TIMEOUT,
+    RATE_LIMITED,
+    SERVER_ERROR,
+    NOT_FOUND,
+    INVALID_QUERY,
+    UNKNOWN
+}
+
+sealed interface MetadataLookupResult<out T> {
+    data class Success<out T>(val data: T) : MetadataLookupResult<T>
+    data class Failure(
+        val reason: MetadataLookupFailure,
+        val detail: String? = null
+    ) : MetadataLookupResult<Nothing>
+}
+
+@Immutable
+data class CoverArtCandidate(
+    val coverUrl: String,
+    val previewUrl: String = coverUrl,
+    val title: String,
+    val artist: String,
+    val album: String? = null,
+    val source: String
 )
 
 @Immutable

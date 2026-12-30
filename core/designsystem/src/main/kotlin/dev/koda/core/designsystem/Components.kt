@@ -48,6 +48,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -70,7 +71,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import coil3.compose.SubcomposeAsyncImage
+import coil3.compose.AsyncImage
 import dev.koda.core.model.ImportService
 import dev.koda.core.model.Track
 import dev.koda.core.model.formatDuration
@@ -100,36 +101,29 @@ fun ArtworkImage(
             )
         }
     } else {
-        SubcomposeAsyncImage(
-            model = artworkUri,
-            contentDescription = contentDescription,
-            contentScale = ContentScale.Crop,
-            modifier = modifier.clip(shape),
-            loading = {
-                Box(
-                    modifier = Modifier.background(containerColor),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = placeholderIcon,
-                        contentDescription = null,
-                        tint = iconTint.copy(alpha = 0.6f)
-                    )
-                }
-            },
-            error = {
-                Box(
-                    modifier = Modifier.background(containerColor),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = placeholderIcon,
-                        contentDescription = null,
-                        tint = iconTint
-                    )
-                }
+        var isLoaded by remember(artworkUri) { mutableStateOf(false) }
+        Box(
+            modifier = modifier
+                .clip(shape)
+                .background(containerColor),
+            contentAlignment = Alignment.Center
+        ) {
+            if (!isLoaded) {
+                Icon(
+                    imageVector = placeholderIcon,
+                    contentDescription = null,
+                    tint = iconTint.copy(alpha = 0.6f)
+                )
             }
-        )
+            AsyncImage(
+                model = artworkUri,
+                contentDescription = contentDescription,
+                contentScale = ContentScale.Crop,
+                onSuccess = { isLoaded = true },
+                onError = { isLoaded = false },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
     }
 }
 
@@ -139,34 +133,46 @@ fun AnimatedEqualizerBars(
     isPlaying: Boolean = true,
     modifier: Modifier = Modifier
 ) {
-    val transition = rememberInfiniteTransition(label = "eqBars")
-    val bar1 by transition.animateFloat(
-        initialValue = 0.25f,
-        targetValue = 0.95f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(420, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "eq1"
-    )
-    val bar2 by transition.animateFloat(
-        initialValue = 0.85f,
-        targetValue = 0.30f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(560, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "eq2"
-    )
-    val bar3 by transition.animateFloat(
-        initialValue = 0.40f,
-        targetValue = 0.90f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(480, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "eq3"
-    )
+    val bar1: Float
+    val bar2: Float
+    val bar3: Float
+    if (isPlaying) {
+        val transition = rememberInfiniteTransition(label = "eqBars")
+        val a1 by transition.animateFloat(
+            initialValue = 0.25f,
+            targetValue = 0.95f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(420, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "eq1"
+        )
+        val a2 by transition.animateFloat(
+            initialValue = 0.85f,
+            targetValue = 0.30f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(560, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "eq2"
+        )
+        val a3 by transition.animateFloat(
+            initialValue = 0.40f,
+            targetValue = 0.90f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(480, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "eq3"
+        )
+        bar1 = a1
+        bar2 = a2
+        bar3 = a3
+    } else {
+        bar1 = 0.32f
+        bar2 = 0.55f
+        bar3 = 0.38f
+    }
 
     Box(
         modifier = modifier
@@ -174,7 +180,7 @@ fun AnimatedEqualizerBars(
             .drawBehind {
                 val barWidth = size.width / 5f
                 val gap = barWidth
-                val levels = if (isPlaying) floatArrayOf(bar1, bar2, bar3) else floatArrayOf(0.32f, 0.55f, 0.38f)
+                val levels = floatArrayOf(bar1, bar2, bar3)
                 val radius = CornerRadius(barWidth / 2f, barWidth / 2f)
                 levels.forEachIndexed { idx, frac ->
                     val h = (size.height * frac).coerceAtLeast(barWidth)
@@ -415,16 +421,16 @@ fun TrackListItem(
             color = subtitleColor
         )
 
-        IconButton(
+        Spacer(modifier = Modifier.width(10.dp))
+
+        ExpressiveIconButton(
+            icon = Icons.Rounded.MoreVert,
+            contentDescription = moreContentDescription,
             onClick = onMoreClick,
-            modifier = Modifier.size(48.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.MoreVert,
-                contentDescription = moreContentDescription,
-                tint = subtitleColor
-            )
-        }
+            size = 42.dp,
+            contentColor = subtitleColor,
+            modifier = Modifier.padding(end = 4.dp)
+        )
     }
 }
 
@@ -517,8 +523,16 @@ fun ExpressiveToggleIconButton(
     activeContentColor: Color = MaterialTheme.colorScheme.onSecondaryContainer,
     inactiveContentColor: Color = MaterialTheme.colorScheme.onSurfaceVariant
 ) {
+    val haptic = LocalHapticFeedback.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed) 0.90f else 1f,
+        animationSpec = KodaMotion.scaleSpring(),
+        label = "toggleScale"
+    )
     val cornerRadius by animateDpAsState(
-        targetValue = if (checked) 14.dp else 24.dp,
+        targetValue = if (checked || pressed) 14.dp else 24.dp,
         animationSpec = KodaMotion.spatialSpring(),
         label = "toggleCorner"
     )
@@ -534,11 +548,20 @@ fun ExpressiveToggleIconButton(
     )
 
     Surface(
-        onClick = onClick,
+        onClick = {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onClick()
+        },
         shape = RoundedCornerShape(cornerRadius),
         color = bgColor,
         contentColor = fgColor,
-        modifier = modifier.size(48.dp)
+        interactionSource = interactionSource,
+        modifier = modifier
+            .size(48.dp)
+            .graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
+            }
     ) {
         Box(contentAlignment = Alignment.Center) {
             Icon(

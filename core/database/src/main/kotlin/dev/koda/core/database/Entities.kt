@@ -33,7 +33,9 @@ data class TrackEntity(
     val dateAddedSec: Long,
     val source: String,
     val isFavorite: Boolean = false,
-    val lyrics: String? = null
+    val lyrics: String? = null,
+    val playCount: Int = 0,
+    val lastPlayedAtMs: Long = 0L
 )
 
 @Entity(tableName = "playlists")

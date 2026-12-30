@@ -26,7 +26,7 @@ import javax.inject.Singleton
         PlaylistEntryEntity::class,
         WatchedFolderEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = true
 )
 abstract class KodaDatabase : RoomDatabase() {
@@ -43,6 +43,12 @@ abstract class KodaDatabase : RoomDatabase() {
         val MIGRATION_2_3 = object : Migration(2, 3) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE tracks ADD COLUMN lyrics TEXT")
+            }
+        }
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE tracks ADD COLUMN playCount INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE tracks ADD COLUMN lastPlayedAtMs INTEGER NOT NULL DEFAULT 0")
             }
         }
     }
@@ -67,7 +73,9 @@ fun TrackEntity.toDomain(): Track = Track(
     dateAddedSec = dateAddedSec,
     source = runCatching { TrackSource.valueOf(source) }.getOrDefault(TrackSource.MEDIA_STORE),
     isFavorite = isFavorite,
-    lyrics = lyrics
+    lyrics = lyrics,
+    playCount = playCount,
+    lastPlayedAtMs = lastPlayedAtMs
 )
 
 fun Track.toEntity(): TrackEntity = TrackEntity(
@@ -89,7 +97,9 @@ fun Track.toEntity(): TrackEntity = TrackEntity(
     dateAddedSec = dateAddedSec,
     source = source.name,
     isFavorite = isFavorite,
-    lyrics = lyrics
+    lyrics = lyrics,
+    playCount = playCount,
+    lastPlayedAtMs = lastPlayedAtMs
 )
 
 fun PlaylistWithCountsTuple.toDomain(): Playlist = Playlist(
@@ -129,7 +139,11 @@ object DatabaseModule {
     @Singleton
     fun provideDatabase(@ApplicationContext context: Context): KodaDatabase =
         Room.databaseBuilder(context, KodaDatabase::class.java, "koda.db")
-            .addMigrations(KodaDatabase.MIGRATION_1_2, KodaDatabase.MIGRATION_2_3)
+            .addMigrations(
+                KodaDatabase.MIGRATION_1_2,
+                KodaDatabase.MIGRATION_2_3,
+                KodaDatabase.MIGRATION_3_4
+            )
             .fallbackToDestructiveMigration(dropAllTables = true)
             .build()
 

@@ -144,29 +144,56 @@ object YouTubeMatchScorer {
     )
     private val variantGroups: List<List<String>> = listOf(
         listOf("remix", "ремикс", "rmx"),
+        listOf("rework", "refix", "re-edit", "reedit"),
         listOf("bootleg"),
         listOf("mashup", "мэшап"),
-        listOf("slowed"),
+        listOf("slowed", "slowed down", "замедленный", "замедленная"),
         listOf("reverb"),
-        listOf("sped up", "speed up", "speedup"),
+        listOf("sped up", "speed up", "speedup", "spedup", "ускоренный", "ускоренная"),
         listOf("nightcore"),
-        listOf("8d"),
+        listOf("8d", "8d audio", "3d audio"),
         listOf("bass boosted", "bassboost"),
         listOf("hardstyle"),
-        listOf("cover", "кавер"),
+        listOf("cover", "кавер", "piano cover", "guitar cover"),
         listOf("karaoke", "караоке"),
-        listOf("instrumental", "минус"),
+        listOf("instrumental", "минус", "минусовка"),
+        listOf("acapella", "a cappella", "акапелла"),
         listOf("acoustic", "акустика"),
-        listOf("live", "лайв", "concert"),
+        listOf("live", "лайв", "concert", "живой звук"),
         listOf("type beat"),
-        listOf("snippet", "сниппет"),
+        listOf("snippet", "сниппет", "teaser", "тизер", "preview"),
         listOf("reaction", "реакция"),
         listOf("flip"),
         listOf("vip mix"),
         listOf("club mix"),
+        listOf("dub mix"),
+        listOf("radio mix"),
+        listOf("dj mix"),
         listOf("extended mix"),
+        listOf("tribute"),
+        listOf("orchestral"),
+        listOf("1 hour", "10 hours", "1 час"),
         listOf("pitched"),
         listOf("tiktok", "tik tok")
+    )
+
+    private fun isOrderedAbbreviation(shortRaw: String, fullRaw: String): Boolean {
+        val s = SearchQuerySanitizer.compactAlnum(shortRaw)
+        val f = SearchQuerySanitizer.compactAlnum(fullRaw)
+        if (s.length !in 2..6 || f.length < s.length + 2) return false
+        if (s[0] != f[0]) return false
+        var fi = 0
+        for (sc in s) {
+            val idx = f.indexOf(sc, startIndex = fi)
+            if (idx < 0) return false
+            fi = idx + 1
+        }
+        return true
+    }
+    private val benignTitleNoiseTokens = setOf(
+        "official", "audio", "video", "music", "lyric", "lyrics", "hd", "hq", "4k",
+        "topic", "remaster", "remastered", "explicit", "clean", "original", "version",
+        "single", "album", "feat", "ft", "prod", "by", "the", "and", "vevo"
     )
     private val variantGroupRegexes: List<List<Regex>> = variantGroups.map { group ->
         group.map { term ->
@@ -213,7 +240,7 @@ object YouTubeMatchScorer {
                 else -> 0f
             }
             val sourceBonus = when (item.sourceLabel) {
-                "Dysprix Music", "YouTube Music" -> 0.25f
+                "Dysprix Music", "Yandex Music", "YouTube Music" -> 0.25f
                 "YouTube" -> 0.05f
                 else -> 0f
             }
@@ -292,18 +319,35 @@ object YouTubeMatchScorer {
         )
         val directMatchId = TrackMatcher.matchSingle(draft, mappedTracks)?.first?.id
 
-        val scored = mutableListOf<Pair<OnlineSearchResult, Float>>()
+        val scored = mutableListOf<Triple<OnlineSearchResult, Boolean, Float>>()
         for ((idx, item) in candidates.withIndex()) {
             val itemTitleLower = SearchQuerySanitizer.foldDiacriticsAndHomoglyphs(item.title).lowercase()
             val combinedRaw = SearchQuerySanitizer.foldDiacriticsAndHomoglyphs("${item.artist} ${item.title}").lowercase()
-            // Skip obvious 30s preview traps when the target track is full-length.
-            if (targetDurationMs != null && targetDurationMs > 60_000L && item.durationMs in 1L..35_000L) {
-                continue
+            // Skip snippets/previews and abnormally long albums/sets when target duration is known.
+            if (targetDurationMs != null && targetDurationMs > 45_000L && item.durationMs > 0L) {
+                val minAllowed = maxOf(35_000L, (targetDurationMs * 0.45f).toLong())
+                if (item.durationMs < minAllowed) continue
+                if (targetDurationMs < 8 * 60_000L) {
+                    val maxAllowed = maxOf(targetDurationMs * 2 + 30_000L, targetDurationMs + 150_000L)
+                    if (item.durationMs > maxAllowed) continue
+                }
             }
             val combinedNorm = TrackMatcher.normalize("${item.artist} ${item.title}")
             val combinedTokens = combinedNorm.split(' ').filter { it.isNotEmpty() }.toSet()
             val combinedCompact = SearchQuerySanitizer.compactAlnum(combinedRaw)
             val titleNormItem = TrackMatcher.normalize(item.title)
+            val itemArtistClean = item.artist
+                .removeSuffix(" - Topic")
+                .removeSuffix("VEVO")
+                .trim()
+            val itemArtistTokens = TrackMatcher.normalize(itemArtistClean)
+                .split(' ')
+                .filter { it.length >= 2 }
+                .toSet()
+
+            val durationDiffMs = if (targetDurationMs != null && targetDurationMs > 0L && item.durationMs > 0L) {
+                abs(targetDurationMs - item.durationMs)
+            } else null
 
             val artistScore = if (artistTokens.isEmpty()) {
                 0.55f
@@ -312,6 +356,7 @@ object YouTubeMatchScorer {
                 val bestIndividual = artistTokenGroups.maxOfOrNull { (rawArt, tokens, compactArt) ->
                     val tokenHit = tokens.count { it in combinedTokens }.toFloat() / tokens.size.toFloat()
                     val compactHit = if (compactArt.length >= 3 && combinedCompact.contains(compactArt)) 1.0f else 0f
+                    val abbrHit = if (isOrderedAbbreviation(rawArt, itemArtistClean) || isOrderedAbbreviation(itemArtistClean, rawArt)) 0.85f else 0f
                     val translitHit = when {
                         SearchQuerySanitizer.hasLatin(rawArt) -> {
                             val ruCompact = SearchQuerySanitizer.compactAlnum(SearchQuerySanitizer.transliterateLatToRu(rawArt))
@@ -323,10 +368,16 @@ object YouTubeMatchScorer {
                         }
                         else -> 0f
                     }
-                    maxOf(tokenHit, compactHit, translitHit)
+                    maxOf(tokenHit, compactHit, abbrHit, translitHit)
                 } ?: 0f
                 val boosted = if (directMatchId == idx.toLong()) 0.9f else 0f
-                maxOf(fullOverlap, bestIndividual, boosted)
+                val exactAliasFallback = if (
+                    normCoreTitle.length >= 8 &&
+                    titleNormItem == normCoreTitle &&
+                    durationDiffMs != null &&
+                    durationDiffMs <= 4_000L
+                ) 0.72f else 0f
+                maxOf(fullOverlap, bestIndividual, boosted, exactAliasFallback)
             }
             // Never pick an unrelated artist just because a short title or digit matched.
             if (artistTokens.isNotEmpty() && artistScore < 0.5f) continue
@@ -358,34 +409,55 @@ object YouTubeMatchScorer {
             }
             if (titleScore < 0.65f) continue
 
-            val durationScore = if (targetDurationMs != null && targetDurationMs > 0L && item.durationMs > 0L) {
-                val diff = abs(targetDurationMs - item.durationMs)
+            val durationScore = if (durationDiffMs != null) {
                 when {
-                    diff <= 5_000L -> 1.0f
-                    diff <= 25_000L -> 0.75f
-                    else -> 0.25f
+                    durationDiffMs <= 4_000L -> 1.0f
+                    durationDiffMs <= 10_000L -> 0.90f
+                    durationDiffMs <= 20_000L -> 0.72f
+                    durationDiffMs <= 40_000L -> 0.42f
+                    else -> 0.10f
                 }
             } else {
                 0.65f
             }
+            val durationPenalty = if (durationDiffMs != null && durationDiffMs > 45_000L) 0.18f else 0f
 
-            val isUnwanted = hasUnwantedVariant(combinedRaw, rawTargetLower)
-            val penalty = if (isUnwanted) 0.55f else 0f
-            val sourceBonus = when (item.sourceLabel) {
-                "YouTube Music", "Dysprix Music" -> 0.10f
+            val itemTitleTokens = titleNormItem.split(' ').filter { it.length >= 2 }
+            val extraNoiseCount = itemTitleTokens.count { tok ->
+                tok !in titleTokens &&
+                    tok !in coreTitleTokens &&
+                    tok !in artistTokens &&
+                    tok !in benignTitleNoiseTokens
+            }
+            val extraNoisePenalty = when {
+                extraNoiseCount >= 5 -> 0.24f
+                extraNoiseCount >= 3 -> 0.14f
                 else -> 0f
             }
-            val exactDurBonus = if (targetDurationMs != null && targetDurationMs > 0L && item.durationMs > 0L &&
-                abs(targetDurationMs - item.durationMs) <= 4_000L
-            ) 0.04f else 0f
 
-            val score = (titleScore * 0.55f + artistScore * 0.30f + durationScore * 0.15f) + sourceBonus + exactDurBonus - penalty
+            val artistFieldBonus = if (artistTokens.isNotEmpty() && itemArtistTokens.isNotEmpty() &&
+                artistTokens.any { it in itemArtistTokens }
+            ) 0.07f else 0f
+
+            // Check variant terms only against the track title, not uploader channel names.
+            val isUnwanted = hasUnwantedVariant(itemTitleLower, rawTargetLower)
+            val penalty = if (isUnwanted) 0.78f else 0f
+            val sourceBonus = when (item.sourceLabel) {
+                "Yandex Music", "YouTube Music", "Dysprix Music" -> 0.10f
+                else -> 0f
+            }
+            val exactDurBonus = if (durationDiffMs != null && durationDiffMs <= 4_000L) 0.04f else 0f
+
+            val score = (titleScore * 0.52f + artistScore * 0.30f + durationScore * 0.18f) +
+                sourceBonus + exactDurBonus + artistFieldBonus - penalty - durationPenalty - extraNoisePenalty
             if (score >= MIN_RANK_SCORE) {
-                scored.add(item to score)
+                scored.add(Triple(item, isUnwanted, score))
             }
         }
 
-        return scored.sortedByDescending { it.second }.map { it.first }
+        val cleanMatches = scored.filterNot { it.second }
+        val pool = if (cleanMatches.isNotEmpty()) cleanMatches else scored
+        return pool.sortedByDescending { it.third }.map { it.first }
     }
 
     fun selectBestAudioStream(streams: List<AudioStream>, highQuality: Boolean): AudioStream? {
@@ -442,7 +514,10 @@ class YouTubeAudioEngine @Inject constructor(
     private var youtubeStreamBlockedUntilMs: Long = 0L
 
     @Volatile
-    private var ytMusicTimedOut: Boolean = false
+    private var ytMusicCooldownUntilMs: Long = 0L
+
+    fun isYouTubeTemporarilyBlocked(): Boolean =
+        System.currentTimeMillis() < youtubeStreamBlockedUntilMs
 
     @Synchronized
     private fun ensureInitialized() {
@@ -499,8 +574,8 @@ class YouTubeAudioEngine @Inject constructor(
             val results = LinkedHashMap<String, OnlineSearchResult>()
             var lastError: Throwable? = null
 
-            // Primary: YouTube Music official studio songs (clean metadata, no remix spam).
-            if (System.currentTimeMillis() >= youtubeStreamBlockedUntilMs && !ytMusicTimedOut) {
+            // Primary: YouTube Music official studio songs (do not skip during stream-only cooldown).
+            if (System.currentTimeMillis() >= ytMusicCooldownUntilMs) {
                 try {
                     val ytMusicItems = fetchSearchItems(
                         ServiceList.YouTube,
@@ -510,7 +585,7 @@ class YouTubeAudioEngine @Inject constructor(
                     )
                     ytMusicItems.forEach { results.putIfAbsent(it.videoUrl, it) }
                 } catch (e: Throwable) {
-                    if (isTimeout(e)) ytMusicTimedOut = true
+                    if (isTimeout(e)) ytMusicCooldownUntilMs = System.currentTimeMillis() + YT_MUSIC_TIMEOUT_COOLDOWN_MS
                     lastError = e
                     Log.w(TAG, "YouTube Music search failed for '$trimmed': ${e.message}")
                 }
@@ -526,7 +601,7 @@ class YouTubeAudioEngine @Inject constructor(
             }
 
             // Tertiary: YouTube Videos when results are still sparse.
-            if (results.size < 8 && System.currentTimeMillis() >= youtubeStreamBlockedUntilMs) {
+            if (results.size < 8) {
                 try {
                     val ytItems = fetchSearchItems(
                         ServiceList.YouTube,
@@ -605,7 +680,7 @@ class YouTubeAudioEngine @Inject constructor(
         val coreTitle = SearchQuerySanitizer.coreTitle(title)
 
         // 1. YouTube Music official studio songs first when stream extraction is not paused.
-        if (System.currentTimeMillis() >= youtubeStreamBlockedUntilMs && !ytMusicTimedOut) {
+        if (System.currentTimeMillis() >= youtubeStreamBlockedUntilMs && System.currentTimeMillis() >= ytMusicCooldownUntilMs) {
             for (q in queries.take(2)) {
                 val ytMusicCandidates = runCatching {
                     fetchSearchItems(
@@ -615,7 +690,7 @@ class YouTubeAudioEngine @Inject constructor(
                         "YouTube Music"
                     )
                 }.onFailure {
-                    if (isTimeout(it)) ytMusicTimedOut = true
+                    if (isTimeout(it)) ytMusicCooldownUntilMs = System.currentTimeMillis() + YT_MUSIC_TIMEOUT_COOLDOWN_MS
                 }.getOrDefault(emptyList())
 
                 val ytMusicRanked = YouTubeMatchScorer.rankMatches(ytMusicCandidates, title, artist, durationMs)
@@ -843,7 +918,8 @@ class YouTubeAudioEngine @Inject constructor(
 
     companion object {
         private const val TAG = "KodaAudio"
-        private const val YOUTUBE_BLOCK_COOLDOWN_MS = 3 * 60_000L
+        private const val YOUTUBE_BLOCK_COOLDOWN_MS = 45_000L
+        private const val YT_MUSIC_TIMEOUT_COOLDOWN_MS = 30_000L
     }
 }
 

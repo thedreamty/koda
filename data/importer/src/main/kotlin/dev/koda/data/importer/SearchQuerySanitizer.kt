@@ -172,6 +172,7 @@ object SearchQuerySanitizer {
         val primary = artists.firstOrNull().orEmpty()
         val cleanT = cleanTitle(title)
         val coreT = coreTitle(title)
+        val strippedCleanT = cleanT.replace(Regex("""[!?()\[\]{}"'«»ᐸ]+"""), " ").replace(spacesRegex, " ").trim()
         val queries = LinkedHashSet<String>()
 
         fun addIfValid(q: String) {
@@ -179,15 +180,23 @@ object SearchQuerySanitizer {
             if (normalized.isNotEmpty()) queries.add(normalized)
         }
 
-        addIfValid("$primary $cleanT")
-        if (!coreT.equals(cleanT, ignoreCase = true)) {
-            addIfValid("$primary $coreT")
+        addIfValid("$primary ${coreT.ifEmpty { cleanT }}")
+        if (!strippedCleanT.equals(coreT, ignoreCase = true)) {
+            addIfValid("$primary $strippedCleanT")
         }
         if (artists.size >= 2) {
             addIfValid("${artists[1]} $coreT")
         }
-        if (primary.isNotEmpty() && hasLatin(primary) && hasCyrillic(coreT)) {
+        val canTranslitPrimaryToRu = primary.length >= 4 &&
+            hasLatin(primary) &&
+            hasCyrillic(coreT) &&
+            primary.any { it.lowercaseChar() in "aeiouy" } &&
+            primary.none { it == '.' || it.isDigit() }
+        if (canTranslitPrimaryToRu) {
             addIfValid("${transliterateLatToRu(primary)} $coreT")
+        }
+        if (primary.length >= 3 && hasCyrillic(primary) && hasLatin(coreT)) {
+            addIfValid("${transliterateRuToLat(primary)} $coreT")
         }
         val splitSuffix = stuckSuffixRegex.replace(coreT) { m -> "${m.groupValues[1]} ${m.groupValues[2]}" }
         if (!splitSuffix.equals(coreT, ignoreCase = true)) {

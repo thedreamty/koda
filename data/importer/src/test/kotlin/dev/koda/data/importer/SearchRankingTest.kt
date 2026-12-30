@@ -62,4 +62,68 @@ class SearchRankingTest {
         val ranked = YouTubeMatchScorer.rankMatches(candidates, "Midnight City", "M83", 243_000L)
         assertEquals(listOf("full"), ranked.map { it.id })
     }
+
+    @Test
+    fun rankMatchesRejectsUnwantedRemixEvenWithExactDuration() {
+        val candidates = listOf(
+            result("remix", "Blinding Lights (Club Remix)", "The Weeknd", durationMs = 200_000L, source = "YouTube Music")
+        )
+        val ranked = YouTubeMatchScorer.rankMatches(candidates, "Blinding Lights", "The Weeknd", 200_000L)
+        assertTrue(ranked.isEmpty())
+    }
+
+    @Test
+    fun rankMatchesFiltersRussianSlowedAndMinusVariants() {
+        assertTrue(YouTubeMatchScorer.hasUnwantedVariant("Трек (замедленный)", "Артист Трек"))
+        assertTrue(YouTubeMatchScorer.hasUnwantedVariant("Трек (минусовка)", "Артист Трек"))
+        assertTrue(YouTubeMatchScorer.hasUnwantedVariant("Трек (ускоренный)", "Артист Трек"))
+        assertFalse(YouTubeMatchScorer.hasUnwantedVariant("Трек (замедленный)", "Артист Трек slowed"))
+        // Uploader/channel names with genre words must not trigger false rejection.
+        val lofiChannel = result("1", "Midnight", "lofi archive", durationMs = 180_000L, source = "SoundCloud")
+        assertEquals(listOf("1"), YouTubeMatchScorer.rankMatches(listOf(lofiChannel), "Midnight", "lofi archive", 180_000L).map { it.id })
+    }
+
+    @Test
+    fun rankMatchesAcceptsOrderedArtistAbbreviationAndSkipsGibberishTranslit() {
+        val cand = result("plm", "ща я далеко", "ПОЛМАТЕРИ", durationMs = 127_000L, source = "SoundCloud")
+        val matched = YouTubeMatchScorer.rankMatches(listOf(cand), "ща я далеко", "плм", 129_600L)
+        assertEquals(listOf("plm"), matched.map { it.id })
+
+        val qVvzm = SearchQuerySanitizer.buildQueryCascade("артём", "vvzm")
+        assertTrue(qVvzm.none { it.contains("ввзм", ignoreCase = true) })
+    }
+
+    @Test
+    fun rankMatchesRejectsSnippetsAndOverlongMixes() {
+        val targetMs = 200_000L
+        val candidates = listOf(
+            result("snippet", "Sunset", "Artist", durationMs = 55_000L, source = "YouTube Music"),
+            result("hour", "Sunset", "Artist", durationMs = 600_000L, source = "YouTube Music"),
+            result("exact", "Sunset", "Artist", durationMs = 201_000L, source = "SoundCloud")
+        )
+        val ranked = YouTubeMatchScorer.rankMatches(candidates, "Sunset", "Artist", targetMs)
+        assertEquals(listOf("exact"), ranked.map { it.id })
+    }
+
+    @Test
+    fun rankMatchesPrefersCleanOfficialArtistUploadOverNoisyReuploader() {
+        val candidates = listOf(
+            result(
+                "noisy",
+                "Neon Lights super mega fan edit compilation montage",
+                "RandomReuploader99",
+                durationMs = 190_000L,
+                source = "SoundCloud"
+            ),
+            result(
+                "official",
+                "Neon Lights",
+                "SynthBand - Topic",
+                durationMs = 190_000L,
+                source = "SoundCloud"
+            )
+        )
+        val ranked = YouTubeMatchScorer.rankMatches(candidates, "Neon Lights", "SynthBand", 190_000L)
+        assertEquals("official", ranked.first().id)
+    }
 }

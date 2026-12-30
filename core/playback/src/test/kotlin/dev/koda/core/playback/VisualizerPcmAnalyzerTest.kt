@@ -74,4 +74,22 @@ class VisualizerPcmAnalyzerTest {
         val (bass, _) = VisualizerPcmAnalyzer.analyzeSlice16(samples, 0, 1024, 2, 44_100, lp)
         assertTrue("Expected measurable sub-bass RMS, got $bass", bass > 0.15f)
     }
+
+    @Test
+    fun compressedFast160BpmBeatsTriggerResponsiveSpikes() {
+        val tracker = VisualizerPcmAnalyzer.BeatTrackerState()
+        var peaks = 0
+        var t = 0L
+        while (t <= 3_500L) {
+            val isBeat = (t % 380L) == 0L // ~158 BPM
+            val bass = if (isBeat) 0.56f else 0.30f
+            val punch = if (isBeat) 0.42f else 0.18f
+            val frame = VisualizerPcmAnalyzer.stepBeatTracker(tracker, t, bass, punch)
+            if (t >= 800L && isBeat && frame.beatKick >= 0.55f && frame.pulse >= 0.55f) {
+                peaks++
+            }
+            t += 20L
+        }
+        assertTrue("Expected responsive beat spikes at ~158 BPM, got $peaks", peaks >= 4)
+    }
 }

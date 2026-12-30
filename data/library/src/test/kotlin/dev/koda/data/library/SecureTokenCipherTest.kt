@@ -1,6 +1,7 @@
 package dev.koda.data.library
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -23,11 +24,14 @@ class SecureTokenCipherTest {
     }
 
     @Test
-    fun encryptProducesUniqueIvPerCall() {
+    fun encryptProducesUniqueProviderIvPerCall() {
         val key = newKey()
         val e1 = AesGcmEnvelopeCipher.encrypt("same-token", key)
         val e2 = AesGcmEnvelopeCipher.encrypt("same-token", key)
         assertNotEquals(e1, e2)
+        val raw1 = java.util.Base64.getDecoder().decode(e1.removePrefix(AesGcmEnvelopeCipher.PREFIX))
+        val raw2 = java.util.Base64.getDecoder().decode(e2.removePrefix(AesGcmEnvelopeCipher.PREFIX))
+        assertFalse(raw1.copyOfRange(0, 12).contentEquals(raw2.copyOfRange(0, 12)))
         assertEquals("same-token", AesGcmEnvelopeCipher.decrypt(e1, key))
         assertEquals("same-token", AesGcmEnvelopeCipher.decrypt(e2, key))
     }

@@ -33,16 +33,23 @@ class PlaybackController @Inject constructor(
     private val audioVisualizerManager: AudioVisualizerManager
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val modePrefs = PlaybackModePrefs(context)
     private var controller: MediaController? = null
     private var connectJob: Job? = null
     private var progressJob: Job? = null
     private var sleepTimerJob: Job? = null
     private var upNextInsertOffset: Int = 0
-    private var isShuffleOn: Boolean = false
+    private var isShuffleOn: Boolean = modePrefs.isShuffleEnabled()
+    private var savedRepeatMode: RepeatMode = modePrefs.getRepeatMode()
     private var originalQueue: List<Track> = emptyList()
     private val tracksByKey = LinkedHashMap<String, Track>()
 
-    private val _state = MutableStateFlow(PlaybackState())
+    private val _state = MutableStateFlow(
+        PlaybackState(
+            shuffleEnabled = isShuffleOn,
+            repeatMode = savedRepeatMode
+        )
+    )
     val state: StateFlow<PlaybackState> = _state.asStateFlow()
 
     private val playerListener = object : Player.Listener {
@@ -60,7 +67,14 @@ class PlaybackController @Inject constructor(
                 controller?.pause()
                 clearSleepTimer()
             }
-            controller?.let(::syncFromPlayer)
+            controller?.let { player ->
+                audioVisualizerManager.onSeekOrTransition(
+                    player.currentPosition.coerceAtLeast(0L),
+                    player.isPlaying,
+                    player.playbackParameters.speed
+                )
+                syncFromPlayer(player)
+            }
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -83,6 +97,7 @@ class PlaybackController @Inject constructor(
                 val built = MediaController.Builder(context, token).buildAsync().await()
                 controller = built
                 built.shuffleModeEnabled = false
+                built.repeatMode = PlaybackModePrefs.toPlayerRepeatMode(savedRepeatMode)
                 built.addListener(playerListener)
                 syncFromPlayer(built)
             } catch (_: Exception) {
@@ -102,16 +117,24 @@ class PlaybackController @Inject constructor(
         if (tracks.isEmpty()) return
         upNextInsertOffset = 0
         originalQueue = tracks
+        val safeStartIdx = startIndex.coerceIn(0, tracks.lastIndex)
         val effectiveQueue: List<Track>
         val effectiveIdx: Int
-        if (startShuffled) {
-            isShuffleOn = true
-            effectiveQueue = tracks.shuffled()
-            effectiveIdx = 0
-        } else {
-            isShuffleOn = false
-            effectiveQueue = tracks
-            effectiveIdx = startIndex.coerceIn(0, tracks.lastIndex)
+        when {
+            startShuffled -> {
+                isShuffleOn = true
+                modePrefs.setShuffleEnabled(true)
+                effectiveQueue = tracks.shuffled()
+                effectiveIdx = 0
+            }
+            isShuffleOn -> {
+                effectiveQueue = QueueShuffleHelper.shuffleAroundCurrent(tracks, safeStartIdx)
+                effectiveIdx = 0
+            }
+            else -> {
+                effectiveQueue = tracks
+                effectiveIdx = safeStartIdx
+            }
         }
         scope.launch {
             tracks.forEach { tracksByKey[mediaKey(it)] = it }
@@ -123,11 +146,13 @@ class PlaybackController @Inject constructor(
                     currentTrack = effectiveQueue[effectiveIdx],
                     durationMs = effectiveQueue[effectiveIdx].durationMs,
                     positionMs = 0L,
-                    shuffleEnabled = isShuffleOn
+                    shuffleEnabled = isShuffleOn,
+                    repeatMode = savedRepeatMode
                 )
             }
             val player = awaitController() ?: return@launch
             player.shuffleModeEnabled = false
+            player.repeatMode = PlaybackModePrefs.toPlayerRepeatMode(savedRepeatMode)
             player.setMediaItems(mediaItems, effectiveIdx, 0L)
             player.prepare()
             player.play()
@@ -212,6 +237,7 @@ class PlaybackController @Inject constructor(
         val player = controller ?: return
         val clamped = positionMs.coerceIn(0L, player.duration.coerceAtLeast(_state.value.durationMs))
         player.seekTo(clamped)
+        audioVisualizerManager.onSeekOrTransition(clamped, player.isPlaying, player.playbackParameters.speed)
         _state.update { it.copy(positionMs = clamped) }
     }
 
@@ -248,20 +274,18 @@ class PlaybackController @Inject constructor(
         val curIdx = player.currentMediaItemIndex
         if (currentQueue.size <= 1 || curIdx !in currentQueue.indices) {
             isShuffleOn = !isShuffleOn
+            modePrefs.setShuffleEnabled(isShuffleOn)
             syncFromPlayer(player)
             return
         }
 
         if (!isShuffleOn) {
             originalQueue = currentQueue
-            val shuffled = QueueShuffleHelper.shuffleAroundCurrent(currentQueue, curIdx)
+            val shuffled = QueueShuffleHelper.shuffleUpcoming(currentQueue, curIdx)
             if (curIdx + 1 < player.mediaItemCount) {
                 player.removeMediaItems(curIdx + 1, player.mediaItemCount)
             }
-            if (curIdx > 0) {
-                player.removeMediaItems(0, curIdx)
-            }
-            val rest = shuffled.drop(1).map(::toMediaItem)
+            val rest = shuffled.drop(curIdx + 1).map(::toMediaItem)
             if (rest.isNotEmpty()) {
                 player.addMediaItems(rest)
             }
@@ -291,17 +315,25 @@ class PlaybackController @Inject constructor(
             originalQueue = restored
         }
         upNextInsertOffset = 0
+        modePrefs.setShuffleEnabled(isShuffleOn)
         syncFromPlayer(player)
     }
 
     fun cycleRepeatMode() {
-        val player = controller ?: return
-        player.repeatMode = when (player.repeatMode) {
-            Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
-            Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
-            else -> Player.REPEAT_MODE_OFF
+        val nextMode = when (savedRepeatMode) {
+            RepeatMode.OFF -> RepeatMode.ALL
+            RepeatMode.ALL -> RepeatMode.ONE
+            RepeatMode.ONE -> RepeatMode.OFF
         }
-        syncFromPlayer(player)
+        savedRepeatMode = nextMode
+        modePrefs.setRepeatMode(nextMode)
+        val player = controller
+        if (player != null) {
+            player.repeatMode = PlaybackModePrefs.toPlayerRepeatMode(nextMode)
+            syncFromPlayer(player)
+        } else {
+            _state.update { it.copy(repeatMode = nextMode) }
+        }
     }
 
     fun jumpToQueueIndex(index: Int) {
@@ -408,6 +440,45 @@ class PlaybackController @Inject constructor(
         }
     }
 
+    fun replaceTrackInQueue(oldUri: String, updatedTrack: Track) {
+        tracksByKey.remove(oldUri)
+        tracksByKey[mediaKey(updatedTrack)] = updatedTrack
+        originalQueue = originalQueue.map { if (it.uri == oldUri) updatedTrack else it }
+        val player = controller ?: run {
+            _state.update { st ->
+                val newQueue = st.queue.map { if (it.uri == oldUri) updatedTrack else it }
+                val newCurrent = if (st.currentTrack?.uri == oldUri) updatedTrack else st.currentTrack
+                st.copy(queue = newQueue, currentTrack = newCurrent)
+            }
+            return
+        }
+        val newItem = toMediaItem(updatedTrack)
+        var replacedCurrent = false
+        var replacedAny = false
+        for (i in 0 until player.mediaItemCount) {
+            if (player.getMediaItemAt(i).mediaId == oldUri) {
+                val isCurrent = i == player.currentMediaItemIndex
+                val wasPlayWhenReady = player.playWhenReady
+                player.replaceMediaItem(i, newItem)
+                replacedAny = true
+                if (isCurrent) {
+                    replacedCurrent = true
+                    player.seekTo(i, 0L)
+                    player.playWhenReady = wasPlayWhenReady
+                }
+            }
+        }
+        if (replacedAny || replacedCurrent) {
+            syncFromPlayer(player)
+        } else {
+            _state.update { st ->
+                val newQueue = st.queue.map { if (it.uri == oldUri) updatedTrack else it }
+                val newCurrent = if (st.currentTrack?.uri == oldUri) updatedTrack else st.currentTrack
+                st.copy(queue = newQueue, currentTrack = newCurrent)
+            }
+        }
+    }
+
     fun setPlaybackSpeed(speed: Float) {
         val clamped = speed.coerceIn(0.5f, 2.0f)
         val player = controller ?: return
@@ -503,11 +574,14 @@ class PlaybackController @Inject constructor(
                     val posMs = player.currentPosition.coerceAtLeast(0L)
                     val duration = player.duration.takeIf { it > 0L } ?: _state.value.durationMs
                     audioVisualizerManager.syncClock(posMs, true, player.playbackParameters.speed)
-                    _state.update {
-                        it.copy(
-                            positionMs = posMs,
-                            durationMs = duration
-                        )
+                    val current = _state.value
+                    if (posMs != current.positionMs || duration != current.durationMs) {
+                        _state.update {
+                            it.copy(
+                                positionMs = posMs,
+                                durationMs = duration
+                            )
+                        }
                     }
                 }
                 delay(250L)
