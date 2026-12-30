@@ -7,7 +7,9 @@
     <img src="docs/badges/release.svg" height="24" alt="release: v1.1.0" />
   </a>
   <img src="docs/badges/android.svg" height="24" alt="android: 8.0+ (API 26)" />
+  <img src="docs/badges/kotlin.svg" height="24" alt="kotlin: 2.1" />
   <img src="docs/badges/compose.svg" height="24" alt="ui: Material 3" />
+  <img src="docs/badges/media3.svg" height="24" alt="audio: Media3" />
   <a href="LICENSE">
     <img src="docs/badges/license.svg" height="24" alt="license: MIT" />
   </a>
