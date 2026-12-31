@@ -1,7 +1,9 @@
 package dev.koda.data.importer
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -82,5 +84,19 @@ class LrcParserWordSyncTest {
         val line = parsed!!.lines.first()
         assertEquals("Just a line", line.text)
         assertTrue(line.words.isEmpty())
+    }
+
+    @Test
+    fun degradesAllZeroEnhancedLrcToPlainAndDetectsDegenerateTimestamps() {
+        val broken = "[00:00.00]<00:00.00>\uFEFFFirst line\n[00:00.00]<00:00.00>Second line\n[00:00.00]<00:00.00>Third line"
+        assertTrue(LrcParser.hasDegenerateTimestamps(broken))
+        assertFalse(LrcParser.hasDegenerateTimestamps("[00:05.22]First line\n[00:08.60]Second line"))
+
+        val parsed = LrcParser.parse(broken)
+        assertNotNull(parsed)
+        assertFalse(parsed!!.isSynced)
+        assertEquals("First line", parsed.lines[0].text)
+        assertNull(parsed.lines[0].timeMs)
+        assertTrue(parsed.lines[0].words.isEmpty())
     }
 }

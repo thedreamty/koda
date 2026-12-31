@@ -27,6 +27,10 @@
 -dontwarn okhttp3.**
 -dontwarn okio.**
 
+# ML Kit Translation & Language ID
+-dontwarn com.google.mlkit.**
+-dontwarn com.google.android.gms.**
+
 # NewPipeExtractor + Rhino + jsoup + nanojson
 -keep class org.schabi.newpipe.** { *; }
 -dontwarn org.schabi.newpipe.**

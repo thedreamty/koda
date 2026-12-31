@@ -67,13 +67,16 @@ class PlaybackController @Inject constructor(
                 controller?.pause()
                 clearSleepTimer()
             }
+            val forceZero = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
+                reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT
             controller?.let { player ->
+                val transitionPos = if (forceZero) 0L else player.currentPosition.coerceAtLeast(0L)
                 audioVisualizerManager.onSeekOrTransition(
-                    player.currentPosition.coerceAtLeast(0L),
+                    transitionPos,
                     player.isPlaying,
                     player.playbackParameters.speed
                 )
-                syncFromPlayer(player)
+                syncFromPlayer(player, forcePositionZero = forceZero)
             }
         }
 
@@ -528,7 +531,8 @@ class PlaybackController @Inject constructor(
         }
     }
 
-    private fun syncFromPlayer(player: Player) {
+    private fun syncFromPlayer(player: Player, forcePositionZero: Boolean = false) {
+        val prevState = _state.value
         val queue = snapshotQueue(player)
         val currentIdx = player.currentMediaItemIndex.takeIf { it in queue.indices } ?: -1
         val currentTrack = currentIdx.takeIf { it >= 0 }?.let { queue[it] }
@@ -539,7 +543,13 @@ class PlaybackController @Inject constructor(
             else -> RepeatMode.OFF
         }
         val isPlaying = player.isPlaying
-        val posMs = player.currentPosition.coerceAtLeast(0L)
+        val rawPosMs = player.currentPosition.coerceAtLeast(0L)
+        val trackChanged = currentTrack?.uri != prevState.currentTrack?.uri
+        val stalePrevEndPos = trackChanged &&
+            rawPosMs > 5_000L &&
+            prevState.durationMs > 10_000L &&
+            rawPosMs >= prevState.durationMs - 2_000L
+        val posMs = if (forcePositionZero || stalePrevEndPos) 0L else rawPosMs
         val speed = player.playbackParameters.speed
         audioVisualizerManager.syncClock(posMs, isPlaying, speed)
 

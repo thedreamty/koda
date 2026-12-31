@@ -42,7 +42,7 @@
     <string name="wipe_delete_files">Также удалить скачанные треки из Music/Koda</string>
     <string name="data_wiped_toast">Все данные удалены</string>
     <string name="section_about">О приложении</string>
-    <string name="app_version">Koda 1.1.0</string>
+    <string name="app_version">Koda 1.1.1</string>
     <string name="license_note">Открытый код, лицензия MIT</string>
     <string name="settings_equalizer">Эквалайзер</string>
     <string name="settings_eq_on">Включён</string>
@@ -72,4 +72,23 @@
     <string name="language_ru">Русский</string>
     <string name="language_en">English</string>
     <string name="section_discord">Discord</string>
+    <string name="section_lyrics_translation">Перевод текста</string>
+    <string name="translation_engine_label">Способ</string>
+    <string name="translation_engine_online">Онлайн</string>
+    <string name="translation_engine_mlkit">ML Kit</string>
+    <string name="translation_engine_api">API</string>
+    <string name="translation_target_lang">Язык перевода</string>
+    <string name="translation_lang_auto">Авто (язык приложения)</string>
+    <string name="translation_display_mode">Отображение</string>
+    <string name="translation_mode_bilingual">Подстрочник</string>
+    <string name="translation_mode_only">Только перевод</string>
+    <string name="translation_mlkit_models">Офлайн-модели</string>
+    <string name="translation_mlkit_count">Скачано: %1$d</string>
+    <string name="translation_mlkit_manage">Модели</string>
+    <string name="translation_api_provider">Провайдер</string>
+    <string name="translation_api_key">API-ключ</string>
+    <string name="translation_api_key_saved">Сохранён</string>
+    <string name="translation_api_key_missing">Не указан</string>
+    <string name="translation_api_key_hint">API-ключ</string>
+    <string name="translation_download_failed">Ошибка скачивания: %1$s</string>
 </resources>

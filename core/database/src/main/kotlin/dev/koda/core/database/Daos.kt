@@ -58,7 +58,7 @@ interface TrackDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertIgnore(track: TrackEntity): Long
 
-    @Query("UPDATE tracks SET title = :title, artist = :artist, album = :album, albumId = :albumId, artworkUri = :artworkUri, durationMs = :durationMs, trackNumber = :trackNumber, year = :year, folderName = :folderName, filePath = :filePath, mimeType = :mimeType, bitrateKbps = :bitrateKbps, sampleRateHz = :sampleRateHz, dateAddedSec = :dateAddedSec, source = :source WHERE uri = :uri")
+    @Query("UPDATE tracks SET title = :title, artist = :artist, album = :album, albumId = :albumId, artworkUri = CASE WHEN :artworkUri IS NOT NULL AND :artworkUri != '' THEN :artworkUri ELSE artworkUri END, durationMs = :durationMs, trackNumber = :trackNumber, year = :year, folderName = :folderName, filePath = :filePath, mimeType = :mimeType, bitrateKbps = :bitrateKbps, sampleRateHz = :sampleRateHz, dateAddedSec = :dateAddedSec, source = :source WHERE uri = :uri")
     suspend fun updateByUri(
         uri: String,
         title: String,

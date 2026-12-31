@@ -81,6 +81,7 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -90,13 +91,17 @@ import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -192,6 +197,7 @@ import dev.koda.core.designsystem.formatMetadataLookupError
 import dev.koda.core.designsystem.readCompressedCoverBytes
 import dev.koda.core.model.CoverArtCandidate
 import dev.koda.core.model.EqualizerState
+import dev.koda.core.model.LyricsTranslationDisplayMode
 import dev.koda.core.model.MetadataLookupResult
 import dev.koda.core.model.OnlineSearchResult
 import dev.koda.core.model.PlaybackState
@@ -208,6 +214,8 @@ import dev.koda.data.importer.CoverArtResolver
 import dev.koda.data.importer.LrcParser
 import dev.koda.data.importer.LrclibLyricsResolver
 import dev.koda.data.importer.LyricLine
+import dev.koda.data.importer.LyricsTranslationResult
+import dev.koda.data.importer.LyricsTranslator
 import dev.koda.data.importer.TrackDownloadManager
 import dev.koda.data.library.AudioMetadataSanitizer
 import dev.koda.data.library.EqSavedConfig
@@ -299,11 +307,18 @@ internal fun shouldJumpQueueFromPager(
         settledPage in 0 until queueSize
 }
 
+internal fun shouldSnapSmoothLyricsPosition(
+    playerPosMs: Long,
+    predictedMs: Double,
+    smoothPosMs: Long
+): Boolean = abs(playerPosMs - predictedMs) > 450.0 || abs(smoothPosMs - playerPosMs) > 500L
+
 @HiltViewModel
 class PlayerViewModel @Inject constructor(
     val playbackController: PlaybackController,
     private val libraryRepository: LibraryRepository,
     private val lyricsResolver: LrclibLyricsResolver,
+    private val lyricsTranslator: LyricsTranslator,
     private val coverArtResolver: CoverArtResolver,
     private val artistInfoResolver: ArtistInfoResolver,
     private val trackDownloadManager: TrackDownloadManager,
@@ -321,6 +336,85 @@ class PlayerViewModel @Inject constructor(
     val wordByWordLyrics: StateFlow<Boolean> = settingsRepository.settings
         .map { it.wordByWordLyrics }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+    val translationDisplayMode: StateFlow<LyricsTranslationDisplayMode> = settingsRepository.settings
+        .map { it.lyricsTranslationDisplayMode }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), LyricsTranslationDisplayMode.BILINGUAL)
+
+    private val _translationEnabled = MutableStateFlow(false)
+    val translationEnabled: StateFlow<Boolean> = _translationEnabled.asStateFlow()
+
+    private val _isTranslatingLyrics = MutableStateFlow(false)
+    val isTranslatingLyrics: StateFlow<Boolean> = _isTranslatingLyrics.asStateFlow()
+
+    private val _isDownloadingModel = MutableStateFlow(false)
+    val isDownloadingModel: StateFlow<Boolean> = _isDownloadingModel.asStateFlow()
+
+    private val _translatedLyricsByUri = MutableStateFlow<Map<String, List<String>>>(emptyMap())
+    val translatedLyricsByUri: StateFlow<Map<String, List<String>>> = _translatedLyricsByUri.asStateFlow()
+
+    private val _translationStatusByUri = MutableStateFlow<Map<String, LyricsTranslationResult>>(emptyMap())
+    val translationStatusByUri: StateFlow<Map<String, LyricsTranslationResult>> = _translationStatusByUri.asStateFlow()
+
+    private var translationJob: Job? = null
+
+    fun setTranslationDisplayMode(mode: LyricsTranslationDisplayMode) {
+        viewModelScope.launch {
+            settingsRepository.setLyricsTranslationDisplayMode(mode)
+        }
+    }
+
+    fun toggleTranslation(trackUri: String, lines: List<String>) {
+        val next = !_translationEnabled.value
+        _translationEnabled.value = next
+        if (next) {
+            translateTrackIfEnabled(trackUri, lines, forceRefresh = false)
+        } else {
+            translationJob?.cancel()
+            _isTranslatingLyrics.value = false
+        }
+    }
+
+    fun translateTrackIfEnabled(trackUri: String, lines: List<String>, forceRefresh: Boolean = false) {
+        if (!_translationEnabled.value || lines.isEmpty()) return
+        if (!forceRefresh && _translatedLyricsByUri.value[trackUri]?.size == lines.size) return
+        translationJob?.cancel()
+        translationJob = viewModelScope.launch {
+            _isTranslatingLyrics.value = true
+            try {
+                val res = lyricsTranslator.translateLyrics(trackUri, lines, forceRefresh)
+                _translationStatusByUri.update { it + (trackUri to res) }
+                if (res is LyricsTranslationResult.Success) {
+                    _translatedLyricsByUri.update { it + (trackUri to res.lines) }
+                }
+            } finally {
+                _isTranslatingLyrics.value = false
+            }
+        }
+    }
+
+    fun downloadMissingModelsAndRetry(langCodes: List<String>, trackUri: String, lines: List<String>) {
+        if (langCodes.isEmpty() || _isDownloadingModel.value) return
+        viewModelScope.launch {
+            _isDownloadingModel.value = true
+            try {
+                var failedMsg: String? = null
+                for (code in langCodes) {
+                    lyricsTranslator.downloadMlKitModel(code).onFailure { err ->
+                        failedMsg = err.message ?: "Download failed"
+                    }
+                }
+                if (failedMsg != null) {
+                    _translationStatusByUri.update {
+                        it + (trackUri to LyricsTranslationResult.Error(failedMsg!!))
+                    }
+                } else {
+                    translateTrackIfEnabled(trackUri, lines, forceRefresh = true)
+                }
+            } finally {
+                _isDownloadingModel.value = false
+            }
+        }
+    }
 
     fun setVisualizerEnabled(enabled: Boolean) {
         viewModelScope.launch {
@@ -455,7 +549,8 @@ class PlayerViewModel @Inject constructor(
     fun loadLyricsForTrack(track: Track, forceRefresh: Boolean = false) {
         val existing = _fetchedLyricsOverride.value[track.uri]?.takeIf { it.isNotBlank() }
             ?: track.lyrics?.takeIf { it.isNotBlank() }
-        if (!forceRefresh && existing != null) {
+        val existingBroken = existing != null && LrcParser.hasDegenerateTimestamps(existing)
+        if (!forceRefresh && existing != null && !existingBroken) {
             lyricsFetchJob?.cancel()
             lyricsRequestToken++
             _isFetchingLyrics.update { false }
@@ -493,6 +588,8 @@ class PlayerViewModel @Inject constructor(
                         val found = result.data
                         _fetchedLyricsOverride.update { it + (requestUri to found) }
                         _lyricsErrors.update { it - requestUri }
+                        _translatedLyricsByUri.update { it - requestUri }
+                        _translationStatusByUri.update { it - requestUri }
                         if (track.id > 0L) {
                             libraryRepository.updateTrackLyrics(track.id, found)
                             playbackController.updateTrackMetadata(track.copy(lyrics = found))
@@ -1059,6 +1156,12 @@ fun NowPlayingScreen(
     val eqState by viewModel.equalizerState.collectAsStateWithLifecycle()
     val visualizerEnabled by viewModel.visualizerEnabled.collectAsStateWithLifecycle()
     val wordByWordLyrics by viewModel.wordByWordLyrics.collectAsStateWithLifecycle()
+    val translationDisplayMode by viewModel.translationDisplayMode.collectAsStateWithLifecycle()
+    val translationEnabled by viewModel.translationEnabled.collectAsStateWithLifecycle()
+    val isTranslatingLyrics by viewModel.isTranslatingLyrics.collectAsStateWithLifecycle()
+    val isDownloadingModel by viewModel.isDownloadingModel.collectAsStateWithLifecycle()
+    val translatedLyricsByUri by viewModel.translatedLyricsByUri.collectAsStateWithLifecycle()
+    val translationStatusByUri by viewModel.translationStatusByUri.collectAsStateWithLifecycle()
     val beatLevel by viewModel.beatLevel.collectAsStateWithLifecycle()
     val track = state.currentTrack ?: return
 
@@ -1488,7 +1591,7 @@ fun NowPlayingScreen(
                         var clockAnchorNanos by remember { mutableLongStateOf(System.nanoTime()) }
                         val latestLyricsSpeed by rememberUpdatedState(state.playbackSpeed.coerceIn(0.25f, 3f).toDouble())
                         val latestLyricsDurationMs by rememberUpdatedState(state.durationMs)
-                        LaunchedEffect(state.positionMs, state.isPlaying) {
+                        LaunchedEffect(track.uri, state.positionMs, state.isPlaying, parsedLyrics) {
                             val nowNanos = System.nanoTime()
                             if (!state.isPlaying) {
                                 clockAnchorPosMs = state.positionMs
@@ -1500,8 +1603,8 @@ fun NowPlayingScreen(
                             val predictedMs = clockAnchorPosMs + elapsedMs
                             val delta = state.positionMs - predictedMs
                             when {
-                                abs(delta) > 450.0 -> {
-                                    // Real seek or track jump: snap anchor and displayed time immediately.
+                                shouldSnapSmoothLyricsPosition(state.positionMs, predictedMs, smoothPositionMs) -> {
+                                    // Real seek, track jump, or stale end-of-track drift: snap immediately.
                                     clockAnchorPosMs = state.positionMs
                                     clockAnchorNanos = nowNanos
                                     smoothPositionMs = state.positionMs
@@ -1520,7 +1623,7 @@ fun NowPlayingScreen(
                                     val elapsedMs = ((now - clockAnchorNanos) / 1_000_000.0).coerceAtLeast(0.0) * latestLyricsSpeed
                                     val maxPos = latestLyricsDurationMs.takeIf { it > 0L } ?: Long.MAX_VALUE
                                     val target = (clockAnchorPosMs + elapsedMs).toLong().coerceIn(0L, maxPos)
-                                    if (target > smoothPositionMs) {
+                                    if (target > smoothPositionMs || smoothPositionMs - target > 500L) {
                                         smoothPositionMs = target
                                     }
                                 }
@@ -1587,8 +1690,18 @@ fun NowPlayingScreen(
                                 }
                                 else -> {
                                     var expandedLyrics by remember { mutableStateOf(false) }
+                                    var showLyricsMenu by remember { mutableStateOf(false) }
                                     val isFocusMode = parsedLyrics.isSynced && !expandedLyrics
                                     val effectiveActive = if (activeLineIdx >= 0) activeLineIdx else 0
+                                    val lyricsPlainLines = remember(parsedLyrics) { parsedLyrics.lines.map { it.text } }
+                                    val translatedLines = translatedLyricsByUri[track.uri]
+                                    val translationStatus = translationStatusByUri[track.uri]
+
+                                    LaunchedEffect(track.uri, parsedLyrics, translationEnabled) {
+                                        if (translationEnabled) {
+                                            viewModel.translateTrackIfEnabled(track.uri, lyricsPlainLines)
+                                        }
+                                    }
 
                                     LaunchedEffect(parsedLyrics) {
                                         lyricsListState.scrollToItem(0)
@@ -1710,8 +1823,87 @@ fun NowPlayingScreen(
                                                     }
                                                     .padding(vertical = 4.dp, horizontal = 6.dp)
                                                 val lineTextAlign = if (isFocusMode) TextAlign.Center else TextAlign.Start
+                                                val translatedLine = if (translationEnabled) {
+                                                    translatedLines?.getOrNull(idx)
+                                                        ?.takeIf { it.isNotBlank() && !it.equals(line.text, ignoreCase = true) }
+                                                } else {
+                                                    null
+                                                }
+                                                val showOnlyTranslation = translatedLine != null &&
+                                                    translationDisplayMode == LyricsTranslationDisplayMode.TRANSLATED_ONLY
 
-                                                if (isLineActive && wordByWordLyrics && line.words.isNotEmpty()) {
+                                                if (showOnlyTranslation) {
+                                                    Text(
+                                                        text = translatedLine,
+                                                        style = lineTextStyle,
+                                                        color = lineColor,
+                                                        textAlign = lineTextAlign,
+                                                        modifier = lineModifier
+                                                    )
+                                                } else if (translatedLine != null) {
+                                                    Column(modifier = lineModifier) {
+                                                        if (isLineActive && wordByWordLyrics && line.words.isNotEmpty()) {
+                                                            val nextLineStartMs = parsedLyrics.lines.getOrNull(idx + 1)?.timeMs
+                                                            val dimWordColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.30f)
+                                                            val brightWordColor = animatedPrimary
+                                                            val wordHighlighted = buildAnnotatedString {
+                                                                for (wIdx in line.words.indices) {
+                                                                    val word = line.words[wIdx]
+                                                                    val wordEnd = word.endMs
+                                                                        ?: line.words.getOrNull(wIdx + 1)?.startMs
+                                                                        ?: nextLineStartMs
+                                                                        ?: (word.startMs + 500L)
+                                                                    val wordSpan = (wordEnd - word.startMs).coerceIn(140L, 900L)
+                                                                    val raw = ((effectiveLyricsPosMs - word.startMs).toFloat() / wordSpan.toFloat())
+                                                                        .coerceIn(0f, 1f)
+                                                                    val t = raw * raw * (3f - 2f * raw)
+                                                                    val wordColor = colorLerp(dimWordColor, brightWordColor, t)
+                                                                    withStyle(
+                                                                        SpanStyle(
+                                                                            color = wordColor,
+                                                                            fontWeight = FontWeight.Bold
+                                                                        )
+                                                                    ) {
+                                                                        append(word.text)
+                                                                    }
+                                                                }
+                                                            }
+                                                            Text(
+                                                                text = wordHighlighted,
+                                                                style = lineTextStyle,
+                                                                textAlign = lineTextAlign,
+                                                                modifier = Modifier.fillMaxWidth()
+                                                            )
+                                                        } else {
+                                                            Text(
+                                                                text = line.text,
+                                                                style = lineTextStyle,
+                                                                color = lineColor,
+                                                                textAlign = lineTextAlign,
+                                                                modifier = Modifier.fillMaxWidth()
+                                                            )
+                                                        }
+                                                        Text(
+                                                            text = translatedLine,
+                                                            style = if (isFocusMode) {
+                                                                MaterialTheme.typography.titleMedium.copy(
+                                                                    fontWeight = if (isLineActive) FontWeight.Medium else FontWeight.Normal
+                                                                )
+                                                            } else {
+                                                                MaterialTheme.typography.bodySmall
+                                                            },
+                                                            color = if (isLineActive) {
+                                                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.80f)
+                                                            } else {
+                                                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+                                                            },
+                                                            textAlign = lineTextAlign,
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .padding(top = 2.dp)
+                                                        )
+                                                    }
+                                                } else if (isLineActive && wordByWordLyrics && line.words.isNotEmpty()) {
                                                     val nextLineStartMs = parsedLyrics.lines.getOrNull(idx + 1)?.timeMs
                                                     val dimWordColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.30f)
                                                     val brightWordColor = animatedPrimary
@@ -1798,14 +1990,6 @@ fun NowPlayingScreen(
                                                 .align(Alignment.TopEnd)
                                                 .padding(6.dp)
                                         ) {
-                                            ExpressiveIconButton(
-                                                icon = Icons.Rounded.Refresh,
-                                                contentDescription = stringResource(R.string.lyrics_refresh),
-                                                onClick = { viewModel.loadLyricsForTrack(dbTrack, forceRefresh = true) },
-                                                size = 34.dp,
-                                                iconSize = 18.dp,
-                                                contentColor = animatedPrimary
-                                            )
                                             if (parsedLyrics.isSynced) {
                                                 TextButton(
                                                     onClick = { expandedLyrics = !expandedLyrics },
@@ -1817,6 +2001,159 @@ fun NowPlayingScreen(
                                                             else R.string.lyrics_full
                                                         )
                                                     )
+                                                }
+                                            }
+                                            Box {
+                                                if (isTranslatingLyrics || isDownloadingModel) {
+                                                    Box(
+                                                        contentAlignment = Alignment.Center,
+                                                        modifier = Modifier
+                                                            .size(34.dp)
+                                                            .clip(CircleShape)
+                                                            .clickable { showLyricsMenu = true }
+                                                    ) {
+                                                        CircularProgressIndicator(
+                                                            color = animatedPrimary,
+                                                            strokeWidth = 2.dp,
+                                                            modifier = Modifier.size(18.dp)
+                                                        )
+                                                    }
+                                                } else {
+                                                    ExpressiveIconButton(
+                                                        icon = Icons.Rounded.MoreVert,
+                                                        contentDescription = stringResource(R.string.more_actions),
+                                                        onClick = { showLyricsMenu = true },
+                                                        size = 34.dp,
+                                                        iconSize = 18.dp,
+                                                        contentColor = animatedPrimary
+                                                    )
+                                                }
+                                                DropdownMenu(
+                                                    expanded = showLyricsMenu,
+                                                    onDismissRequest = { showLyricsMenu = false }
+                                                ) {
+                                                    DropdownMenuItem(
+                                                        leadingIcon = {
+                                                            Icon(Icons.Rounded.Translate, contentDescription = null)
+                                                        },
+                                                        text = {
+                                                            Text(
+                                                                stringResource(
+                                                                    if (translationEnabled) R.string.lyrics_hide_translation
+                                                                    else R.string.lyrics_translate
+                                                                )
+                                                            )
+                                                        },
+                                                        onClick = {
+                                                            showLyricsMenu = false
+                                                            viewModel.toggleTranslation(track.uri, lyricsPlainLines)
+                                                        }
+                                                    )
+                                                    if (translationEnabled) {
+                                                        val isOnly = translationDisplayMode == LyricsTranslationDisplayMode.TRANSLATED_ONLY
+                                                        DropdownMenuItem(
+                                                            leadingIcon = {
+                                                                Icon(Icons.Rounded.Subtitles, contentDescription = null)
+                                                            },
+                                                            text = {
+                                                                Text(
+                                                                    stringResource(
+                                                                        if (isOnly) R.string.lyrics_mode_bilingual
+                                                                        else R.string.lyrics_mode_translated_only
+                                                                    )
+                                                                )
+                                                            },
+                                                            onClick = {
+                                                                showLyricsMenu = false
+                                                                viewModel.setTranslationDisplayMode(
+                                                                    if (isOnly) LyricsTranslationDisplayMode.BILINGUAL
+                                                                    else LyricsTranslationDisplayMode.TRANSLATED_ONLY
+                                                                )
+                                                            }
+                                                        )
+                                                    }
+                                                    DropdownMenuItem(
+                                                        leadingIcon = {
+                                                            Icon(Icons.Rounded.Refresh, contentDescription = null)
+                                                        },
+                                                        text = { Text(stringResource(R.string.lyrics_refresh)) },
+                                                        onClick = {
+                                                            showLyricsMenu = false
+                                                            viewModel.loadLyricsForTrack(dbTrack, forceRefresh = true)
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        if (translationEnabled && translationStatus != null && translationStatus !is LyricsTranslationResult.Success && !isTranslatingLyrics) {
+                                            val bannerText = when (translationStatus) {
+                                                is LyricsTranslationResult.ModelNotDownloaded ->
+                                                    stringResource(
+                                                        R.string.lyrics_translate_model_missing,
+                                                        translationStatus.missingLangCodes.joinToString(", ") { it.uppercase() }
+                                                    )
+                                                LyricsTranslationResult.MissingApiKey ->
+                                                    stringResource(R.string.lyrics_translate_key_missing)
+                                                LyricsTranslationResult.AlreadyInTargetLanguage -> null
+                                                is LyricsTranslationResult.Error ->
+                                                    stringResource(R.string.lyrics_translate_error, translationStatus.message)
+                                                is LyricsTranslationResult.Success -> null
+                                            }
+                                            if (bannerText != null) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(16.dp),
+                                                    color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.94f),
+                                                    modifier = Modifier
+                                                        .align(Alignment.BottomCenter)
+                                                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                                                ) {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = bannerText,
+                                                            style = MaterialTheme.typography.labelMedium,
+                                                            color = MaterialTheme.colorScheme.onSurface,
+                                                            maxLines = 2,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.weight(1f, fill = false)
+                                                        )
+                                                        when (translationStatus) {
+                                                            is LyricsTranslationResult.ModelNotDownloaded -> {
+                                                                TextButton(
+                                                                    enabled = !isDownloadingModel,
+                                                                    onClick = {
+                                                                        viewModel.downloadMissingModelsAndRetry(
+                                                                            translationStatus.missingLangCodes,
+                                                                            track.uri,
+                                                                            lyricsPlainLines
+                                                                        )
+                                                                    },
+                                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                                                ) {
+                                                                    Text(stringResource(R.string.lyrics_download_model))
+                                                                }
+                                                            }
+                                                            is LyricsTranslationResult.Error -> {
+                                                                TextButton(
+                                                                    onClick = {
+                                                                        viewModel.translateTrackIfEnabled(
+                                                                            track.uri,
+                                                                            lyricsPlainLines,
+                                                                            forceRefresh = true
+                                                                        )
+                                                                    },
+                                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                                                ) {
+                                                                    Text(stringResource(R.string.lyrics_retry))
+                                                                }
+                                                            }
+                                                            else -> Unit
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }
@@ -2084,7 +2421,13 @@ fun NowPlayingScreen(
         val handleHitWidthPx = with(density) { 64.dp.toPx() }
         val autoScrollZonePx = with(density) { 48.dp.toPx() }
         val haptic = LocalHapticFeedback.current
-        val queueListState = rememberLazyListState()
+        val initialQueueIndex = (state.currentIndex - 1).coerceIn(0, (state.queue.size - 1).coerceAtLeast(0))
+        val queueListState = rememberLazyListState(initialFirstVisibleItemIndex = initialQueueIndex)
+        LaunchedEffect(Unit) {
+            if (state.queue.isNotEmpty()) {
+                queueListState.scrollToItem(initialQueueIndex)
+            }
+        }
         var nextRowId by remember { mutableIntStateOf(1) }
         var queueRows by remember {
             mutableStateOf(state.queue.mapIndexed { i, t -> (i + 1) to t })

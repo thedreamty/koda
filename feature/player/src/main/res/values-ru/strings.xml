@@ -40,6 +40,14 @@
     <string name="lyrics_refresh">Обновить текст</string>
     <string name="lyrics_full">Весь текст</string>
     <string name="lyrics_focus">Фокус</string>
+    <string name="lyrics_translate">Перевести</string>
+    <string name="lyrics_hide_translation">Скрыть перевод</string>
+    <string name="lyrics_mode_bilingual">Оригинал + перевод</string>
+    <string name="lyrics_mode_translated_only">Только перевод</string>
+    <string name="lyrics_translate_model_missing">Нужна офлайн-модель: %1$s</string>
+    <string name="lyrics_download_model">Скачать</string>
+    <string name="lyrics_translate_key_missing">Укажите API-ключ в настройках</string>
+    <string name="lyrics_translate_error">Ошибка перевода: %1$s</string>
     <string name="info_size">Размер</string>
     <string name="info_source">Источник</string>
     <string name="info_source_downloaded">Скачан</string>

@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -65,6 +66,7 @@ import dev.koda.core.designsystem.KodaTheme
 import dev.koda.core.model.AppSettings
 import dev.koda.core.model.AppUpdateInfo
 import dev.koda.core.playback.KodaPlaybackService
+import dev.koda.core.playback.PlayCountTracker
 import dev.koda.core.playback.PlaybackController
 import dev.koda.data.importer.AppUpdateRepository
 import dev.koda.data.importer.DiscordRpcManager
@@ -116,27 +118,17 @@ class KodaApplication : Application(), SingletonImageLoader.Factory {
             appVersion = BuildConfig.VERSION_NAME
         )
         appScope.launch {
-            var lastUri: String? = null
-            var countedForSession = false
-            var reachedDeepPos = false
+            val tracker = PlayCountTracker()
             playbackController.state.collect { st ->
-                val uri = st.currentTrack?.uri
-                if (uri != lastUri) {
-                    lastUri = uri
-                    countedForSession = false
-                    reachedDeepPos = false
-                }
-                if (uri != null && st.isPlaying) {
-                    if (st.positionMs >= 15_000L) {
-                        reachedDeepPos = true
-                    } else if (reachedDeepPos && st.positionMs < 2_000L) {
-                        countedForSession = false
-                        reachedDeepPos = false
-                    }
-                    if (!countedForSession && st.positionMs >= 5_000L) {
-                        countedForSession = true
-                        runCatching { libraryRepository.recordTrackPlay(uri) }
-                    }
+                val countedUri = tracker.onPlaybackUpdate(
+                    trackUri = st.currentTrack?.uri,
+                    isPlaying = st.isPlaying,
+                    positionMs = st.positionMs,
+                    durationMs = st.durationMs,
+                    nowElapsedMs = SystemClock.elapsedRealtime()
+                )
+                if (countedUri != null) {
+                    runCatching { libraryRepository.recordTrackPlay(countedUri) }
                 }
             }
         }

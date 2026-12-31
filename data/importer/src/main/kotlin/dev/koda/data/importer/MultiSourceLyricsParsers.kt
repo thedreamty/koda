@@ -52,6 +52,12 @@ object MultiSourceLyricsParsers {
 
     private val numericEntityRegex = Regex("""&#(\d+);""")
     private val hexEntityRegex = Regex("""&#x([0-9a-fA-F]+);""")
+    private val ttmlTimingNoneRegex = Regex("""\btiming\s*=\s*["']None["']""", RegexOption.IGNORE_CASE)
+
+    private fun hasValidSyncedTimestamps(timestamps: List<Long>): Boolean {
+        if (timestamps.size < 2) return false
+        return timestamps.any { it > 0L } && timestamps.distinct().size >= 2
+    }
 
     fun cleanTrackTitleForLyrics(rawTitle: String): String {
         var s = rawTitle.trim()
@@ -151,7 +157,9 @@ object MultiSourceLyricsParsers {
     }
 
     fun ttmlToEnhancedLrc(ttml: String): String? {
+        if (ttmlTimingNoneRegex.containsMatchIn(ttml)) return null
         val lines = mutableListOf<String>()
+        val lineTimestamps = mutableListOf<Long>()
         for (pMatch in ttmlParagraphRegex.findAll(ttml)) {
             val pAttrs = pMatch.groupValues[1]
             val pBodyRaw = pMatch.groupValues[2]
@@ -167,7 +175,7 @@ object MultiSourceLyricsParsers {
                 for (i in spanMatches.indices) {
                     val m = spanMatches[i]
                     val spanStartMs = beginAttrRegex.find(m.groupValues[1])?.groupValues?.get(1)?.let(::parseTtmlTimeMs)
-                    var tokenText = unescapeHtml(m.groupValues[2].replace(htmlTagRegex, ""))
+                    var tokenText = unescapeHtml(m.groupValues[2].replace(htmlTagRegex, "")).replace("\uFEFF", "")
                     // Preserve literal whitespace between </span> and the next <span> so syllables stay joined.
                     val betweenStart = m.range.last + 1
                     val betweenEnd = if (i + 1 < spanMatches.size) spanMatches[i + 1].range.first else pBody.length
@@ -192,7 +200,7 @@ object MultiSourceLyricsParsers {
                 }
                 sb.toString().trimEnd()
             } else {
-                val plain = unescapeHtml(pBody.replace(htmlTagRegex, "")).replace(multiSpaceRegex, " ").trim()
+                val plain = unescapeHtml(pBody.replace(htmlTagRegex, "")).replace("\uFEFF", "").replace(multiSpaceRegex, " ").trim()
                 if (plain.isEmpty()) continue
                 "$linePrefix$plain"
             }
@@ -200,9 +208,10 @@ object MultiSourceLyricsParsers {
             val textCheck = built.removePrefix(linePrefix).replace(Regex("""<\d{2}:\d{2}\.\d{2}>"""), "").trim()
             if (textCheck.isNotEmpty()) {
                 lines.add(built)
+                lineTimestamps.add(lineStartMs)
             }
         }
-        return if (lines.size >= 2) lines.joinToString("\n") else null
+        return if (lines.size >= 2 && hasValidSyncedTimestamps(lineTimestamps)) lines.joinToString("\n") else null
     }
 
     fun pickNetEaseSongId(
@@ -299,9 +308,13 @@ object MultiSourceLyricsParsers {
     fun parsePaxsenixAppleMusicJson(rawJson: String): String? {
         return try {
             val root = json.parseToJsonElement(rawJson).jsonObject
+            if (root["type"]?.jsonPrimitive?.contentOrNull?.equals("Static", ignoreCase = true) == true) {
+                return null
+            }
             val contentArr = root["content"] as? JsonArray
             if (contentArr != null && contentArr.isNotEmpty()) {
                 val outLines = mutableListOf<String>()
+                val lineTimestamps = mutableListOf<Long>()
                 for (el in contentArr) {
                     val obj = el as? JsonObject ?: continue
                     val textEl = obj["text"] ?: continue
@@ -311,7 +324,9 @@ object MultiSourceLyricsParsers {
                             val tokens = mutableListOf<Triple<Long, String, Boolean>>()
                             for (tokEl in textEl) {
                                 val tok = tokEl as? JsonObject ?: continue
-                                val tokText = tok["text"]?.jsonPrimitive?.contentOrNull ?: continue
+                                val tokText = tok["text"]?.jsonPrimitive?.contentOrNull
+                                    ?.replace("\uFEFF", "")
+                                    ?: continue
                                 if (tokText.isEmpty()) continue
                                 val tokStart = tok["timestamp"]?.jsonPrimitive?.longOrNull ?: entryStartMs ?: continue
                                 val isPart = tok["part"]?.jsonPrimitive?.booleanOrNull == true
@@ -327,23 +342,36 @@ object MultiSourceLyricsParsers {
                             }
                             val built = sb.toString().trimEnd()
                             val check = built.substringAfter(']').replace(Regex("""<\d{2}:\d{2}\.\d{2}>"""), "").trim()
-                            if (check.isNotEmpty()) outLines.add(built)
+                            if (check.isNotEmpty()) {
+                                outLines.add(built)
+                                lineTimestamps.add(lineStart)
+                            }
                         }
                         else -> {
-                            val lineText = textEl.jsonPrimitive.contentOrNull?.trim().orEmpty()
+                            val lineText = textEl.jsonPrimitive.contentOrNull
+                                ?.replace("\uFEFF", "")
+                                ?.trim()
+                                .orEmpty()
                             if (lineText.isEmpty() || entryStartMs == null) continue
                             outLines.add("[${formatLrcTimestamp(entryStartMs)}]$lineText")
+                            lineTimestamps.add(entryStartMs)
                         }
                     }
                 }
-                if (outLines.size >= 2) return outLines.joinToString("\n")
+                if (outLines.size >= 2 && hasValidSyncedTimestamps(lineTimestamps)) {
+                    return outLines.joinToString("\n")
+                }
             }
 
             root["ttmlContent"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { ttml ->
                 ttmlToEnhancedLrc(ttml)?.let { return it }
             }
-            root["elrc"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() && it.contains('[') }?.let { return it }
-            root["lrc"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() && it.contains('[') }?.let { return it }
+            root["elrc"]?.jsonPrimitive?.contentOrNull?.trim()
+                ?.takeIf { it.isNotEmpty() && it.contains('[') && !LrcParser.hasDegenerateTimestamps(it) }
+                ?.let { return it }
+            root["lrc"]?.jsonPrimitive?.contentOrNull?.trim()
+                ?.takeIf { it.isNotEmpty() && it.contains('[') && !LrcParser.hasDegenerateTimestamps(it) }
+                ?.let { return it }
             null
         } catch (_: Exception) {
             null
@@ -352,6 +380,7 @@ object MultiSourceLyricsParsers {
 
     fun parseNetEaseYrc(rawYrc: String): String? {
         val outLines = mutableListOf<String>()
+        val lineTimestamps = mutableListOf<Long>()
         for (rawLine in rawYrc.lineSequence()) {
             val line = rawLine.trim()
             if (line.isEmpty() || line.startsWith('{')) continue
@@ -360,19 +389,20 @@ object MultiSourceLyricsParsers {
             val body = m.groupValues[2]
             val tokens = netEaseYrcTokenRegex.findAll(body).toList()
             if (tokens.isEmpty()) continue
-            val plainJoined = tokens.joinToString("") { it.groupValues[2] }.trim()
+            val plainJoined = tokens.joinToString("") { it.groupValues[2] }.replace("\uFEFF", "").trim()
             if (plainJoined.isEmpty() || netEaseCreditRegex.containsMatchIn(plainJoined)) continue
 
             val sb = StringBuilder("[${formatLrcTimestamp(lineStartMs)}]")
             for (tok in tokens) {
                 val tokStartMs = tok.groupValues[1].toLongOrNull() ?: lineStartMs
-                val tokText = tok.groupValues[2]
+                val tokText = tok.groupValues[2].replace("\uFEFF", "")
                 if (tokText.isEmpty()) continue
                 sb.append('<').append(formatLrcTimestamp(tokStartMs)).append('>').append(tokText)
             }
             outLines.add(sb.toString().trimEnd())
+            lineTimestamps.add(lineStartMs)
         }
-        return if (outLines.size >= 2) outLines.joinToString("\n") else null
+        return if (outLines.size >= 2 && hasValidSyncedTimestamps(lineTimestamps)) outLines.joinToString("\n") else null
     }
 
     fun parseNetEaseLyricJson(lyricJson: String): String? {

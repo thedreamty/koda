@@ -256,6 +256,23 @@ data class DownloadRequest(
     val coverUrl: String? = null
 )
 
+enum class LyricsTranslationEngine {
+    ONLINE,
+    MLKIT,
+    CUSTOM_API
+}
+
+enum class CustomTranslationProvider {
+    DEEPL,
+    GEMINI,
+    OPENAI
+}
+
+enum class LyricsTranslationDisplayMode {
+    BILINGUAL,
+    TRANSLATED_ONLY
+}
+
 @Immutable
 data class AppSettings(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
@@ -267,7 +284,11 @@ data class AppSettings(
     val visualizerEnabled: Boolean = false,
     val saveArtworkLocally: Boolean = true,
     val wordByWordLyrics: Boolean = true,
-    val discordRpcEnabled: Boolean = false
+    val discordRpcEnabled: Boolean = false,
+    val lyricsTranslationEngine: LyricsTranslationEngine = LyricsTranslationEngine.ONLINE,
+    val lyricsTranslationTargetLang: String = "auto",
+    val lyricsTranslationDisplayMode: LyricsTranslationDisplayMode = LyricsTranslationDisplayMode.BILINGUAL,
+    val customTranslationProvider: CustomTranslationProvider = CustomTranslationProvider.DEEPL
 )
 
 sealed interface DiscordRpcStatus {

@@ -42,7 +42,7 @@
     <string name="wipe_delete_files">Also delete downloaded files from Music/Koda</string>
     <string name="data_wiped_toast">All data deleted</string>
     <string name="section_about">About</string>
-    <string name="app_version">Koda 1.1.0</string>
+    <string name="app_version">Koda 1.1.1</string>
     <string name="license_note">Open source under MIT license</string>
     <string name="settings_equalizer">Equalizer</string>
     <string name="settings_eq_on">Enabled</string>
@@ -72,4 +72,23 @@
     <string name="language_ru">Русский</string>
     <string name="language_en">English</string>
     <string name="section_discord">Discord</string>
+    <string name="section_lyrics_translation">Lyrics translation</string>
+    <string name="translation_engine_label">Method</string>
+    <string name="translation_engine_online">Online</string>
+    <string name="translation_engine_mlkit">ML Kit</string>
+    <string name="translation_engine_api">API</string>
+    <string name="translation_target_lang">Target language</string>
+    <string name="translation_lang_auto">Auto (app language)</string>
+    <string name="translation_display_mode">Display</string>
+    <string name="translation_mode_bilingual">Subtitles</string>
+    <string name="translation_mode_only">Only</string>
+    <string name="translation_mlkit_models">Offline models</string>
+    <string name="translation_mlkit_count">Downloaded: %1$d</string>
+    <string name="translation_mlkit_manage">Models</string>
+    <string name="translation_api_provider">Provider</string>
+    <string name="translation_api_key">API key</string>
+    <string name="translation_api_key_saved">Saved</string>
+    <string name="translation_api_key_missing">Not set</string>
+    <string name="translation_api_key_hint">API key</string>
+    <string name="translation_download_failed">Download failed: %1$s</string>
 </resources>

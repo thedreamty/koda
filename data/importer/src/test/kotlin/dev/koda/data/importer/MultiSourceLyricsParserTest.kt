@@ -238,4 +238,24 @@ class MultiSourceLyricsParserTest {
         assertNotNull(fallback)
         assertFalse(fallback!!.contains('<'))
     }
+
+    @Test
+    fun rejectsAllZeroPaxsenixAndStaticTtml() {
+        val paxsenixAllZero = """
+            {
+              "content": [
+                {"duration": 0, "endtime": 0, "timestamp": 0, "text": [{"duration": 0, "endtime": 0, "part": false, "text": "\uFEFFБездушная машина", "timestamp": 0}]},
+                {"duration": 0, "endtime": 0, "timestamp": 0, "text": [{"duration": 0, "endtime": 0, "part": false, "text": "Не лайкаю истории", "timestamp": 0}]}
+              ]
+            }
+        """.trimIndent()
+        org.junit.Assert.assertNull(MultiSourceLyricsParsers.parsePaxsenixAppleMusicJson(paxsenixAllZero))
+
+        val staticTtml = """
+            <tt xmlns="http://www.w3.org/ns/ttml" xmlns:lrc="http://lrc.red/lyric-ttml-internal" lrc:timing="None">
+              <body><div><p begin="00:00.00">Line one</p><p begin="00:00.00">Line two</p></div></body>
+            </tt>
+        """.trimIndent()
+        org.junit.Assert.assertNull(MultiSourceLyricsParsers.ttmlToEnhancedLrc(staticTtml))
+    }
 }

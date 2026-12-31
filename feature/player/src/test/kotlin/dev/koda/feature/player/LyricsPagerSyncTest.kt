@@ -82,4 +82,22 @@ class LyricsPagerSyncTest {
             )
         )
     }
+
+    @Test
+    fun snapsSmoothLyricsPositionOnStaleEndDriftOrLargeMismatch() {
+        assertTrue(
+            shouldSnapSmoothLyricsPosition(
+                playerPosMs = 250L,
+                predictedMs = 250.0,
+                smoothPosMs = 210_000L
+            )
+        )
+        assertFalse(
+            shouldSnapSmoothLyricsPosition(
+                playerPosMs = 10_000L,
+                predictedMs = 10_180.0,
+                smoothPosMs = 10_180L
+            )
+        )
+    }
 }

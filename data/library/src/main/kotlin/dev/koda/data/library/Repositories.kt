@@ -17,12 +17,16 @@ import dev.koda.core.database.PlaylistDao
 import dev.koda.core.database.PlaylistEntity
 import dev.koda.core.database.PlaylistEntryEntity
 import dev.koda.core.database.TrackDao
+import dev.koda.core.database.TrackEntity
 import dev.koda.core.database.WatchedFolderDao
 import dev.koda.core.database.toDomain
 import dev.koda.core.model.Album
 import dev.koda.core.model.AppSettings
 import dev.koda.core.model.Artist
+import dev.koda.core.model.CustomTranslationProvider
 import dev.koda.core.model.FolderSummary
+import dev.koda.core.model.LyricsTranslationDisplayMode
+import dev.koda.core.model.LyricsTranslationEngine
 import dev.koda.core.model.Playlist
 import dev.koda.core.model.PlaylistEntry
 import dev.koda.core.model.ThemeMode
@@ -36,6 +40,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
+import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -54,7 +59,8 @@ data class ServiceAuthConfig(
     val discordUsername: String = "",
     val discordSuperProperties: String = "",
     val discordUserAgent: String = "",
-    val discordCookies: String = ""
+    val discordCookies: String = "",
+    val translationApiKey: String = ""
 )
 
 data class EqSavedConfig(
@@ -69,6 +75,39 @@ data class DuplicateCleanupResult(
     val pendingDeleteUris: List<Uri> = emptyList(),
     val pendingNewDeleteCount: Int = 0
 )
+
+internal fun isArtworkUriValid(uriStr: String?): Boolean {
+    if (uriStr.isNullOrBlank()) return false
+    return if (uriStr.startsWith("file://", ignoreCase = true)) {
+        val path = runCatching { Uri.parse(uriStr).path }.getOrNull()
+            ?: uriStr.removePrefix("file://")
+        path.isNotBlank() && File(path).let { it.isFile && it.length() > 0L }
+    } else {
+        true
+    }
+}
+
+internal fun mergeScannedTrackWithExisting(
+    scanned: TrackEntity,
+    existing: TrackEntity?,
+    isValidArt: (String?) -> Boolean = ::isArtworkUriValid
+): TrackEntity {
+    if (existing == null) return scanned
+    val preservedArt = existing.artworkUri?.takeIf(isValidArt) ?: scanned.artworkUri
+    val preservedTitle = existing.title.takeIf { it.isNotBlank() && it != "Unknown" } ?: scanned.title
+    val preservedArtist = existing.artist.takeIf { it.isNotBlank() && it != "Unknown artist" } ?: scanned.artist
+    val preservedAlbum = existing.album.ifBlank { scanned.album }
+    val preservedAlbumId = if (existing.album.isNotBlank()) existing.albumId else scanned.albumId
+    val preservedDateAdded = if (existing.dateAddedSec > 0L) existing.dateAddedSec else scanned.dateAddedSec
+    return scanned.copy(
+        title = preservedTitle,
+        artist = preservedArtist,
+        album = preservedAlbum,
+        albumId = preservedAlbumId,
+        artworkUri = preservedArt,
+        dateAddedSec = preservedDateAdded
+    )
+}
 
 @Singleton
 class SettingsRepository @Inject constructor(
@@ -86,6 +125,11 @@ class SettingsRepository @Inject constructor(
         val saveArtworkLocally = booleanPreferencesKey("save_artwork_locally")
         val wordByWordLyrics = booleanPreferencesKey("word_by_word_lyrics")
         val discordRpcEnabled = booleanPreferencesKey("discord_rpc_enabled")
+        val lyricsTranslationEngine = stringPreferencesKey("lyrics_translation_engine")
+        val lyricsTranslationTargetLang = stringPreferencesKey("lyrics_translation_target_lang")
+        val lyricsTranslationDisplayMode = stringPreferencesKey("lyrics_translation_display_mode")
+        val customTranslationProvider = stringPreferencesKey("custom_translation_provider")
+        val translationApiKey = stringPreferencesKey("translation_api_key")
         val discordToken = stringPreferencesKey("discord_token")
         val discordUsername = stringPreferencesKey("discord_username")
         val discordSuperProperties = stringPreferencesKey("discord_super_properties")
@@ -127,7 +171,17 @@ class SettingsRepository @Inject constructor(
             visualizerEnabled = prefs[Keys.visualizerEnabled] ?: false,
             saveArtworkLocally = prefs[Keys.saveArtworkLocally] ?: true,
             wordByWordLyrics = prefs[Keys.wordByWordLyrics] ?: true,
-            discordRpcEnabled = prefs[Keys.discordRpcEnabled] ?: false
+            discordRpcEnabled = prefs[Keys.discordRpcEnabled] ?: false,
+            lyricsTranslationEngine = prefs[Keys.lyricsTranslationEngine]
+                ?.let { runCatching { LyricsTranslationEngine.valueOf(it) }.getOrNull() }
+                ?: LyricsTranslationEngine.ONLINE,
+            lyricsTranslationTargetLang = prefs[Keys.lyricsTranslationTargetLang].orEmpty().ifBlank { "auto" },
+            lyricsTranslationDisplayMode = prefs[Keys.lyricsTranslationDisplayMode]
+                ?.let { runCatching { LyricsTranslationDisplayMode.valueOf(it) }.getOrNull() }
+                ?: LyricsTranslationDisplayMode.BILINGUAL,
+            customTranslationProvider = prefs[Keys.customTranslationProvider]
+                ?.let { runCatching { CustomTranslationProvider.valueOf(it) }.getOrNull() }
+                ?: CustomTranslationProvider.DEEPL
         )
     }
 
@@ -145,7 +199,8 @@ class SettingsRepository @Inject constructor(
             discordUsername = prefs[Keys.discordUsername].orEmpty(),
             discordSuperProperties = prefs[Keys.discordSuperProperties].orEmpty(),
             discordUserAgent = prefs[Keys.discordUserAgent].orEmpty(),
-            discordCookies = tokenCipher.decrypt(prefs[Keys.discordCookies])
+            discordCookies = tokenCipher.decrypt(prefs[Keys.discordCookies]),
+            translationApiKey = tokenCipher.decrypt(prefs[Keys.translationApiKey])
         )
     }
 
@@ -240,6 +295,33 @@ class SettingsRepository @Inject constructor(
         context.settingsDataStore.edit { it[Keys.discordRpcEnabled] = enabled }
     }
 
+    suspend fun setLyricsTranslationEngine(engine: LyricsTranslationEngine) {
+        context.settingsDataStore.edit { it[Keys.lyricsTranslationEngine] = engine.name }
+    }
+
+    suspend fun setLyricsTranslationTargetLang(langCode: String) {
+        context.settingsDataStore.edit { it[Keys.lyricsTranslationTargetLang] = langCode.trim().ifBlank { "auto" } }
+    }
+
+    suspend fun setLyricsTranslationDisplayMode(mode: LyricsTranslationDisplayMode) {
+        context.settingsDataStore.edit { it[Keys.lyricsTranslationDisplayMode] = mode.name }
+    }
+
+    suspend fun setCustomTranslationProvider(provider: CustomTranslationProvider) {
+        context.settingsDataStore.edit { it[Keys.customTranslationProvider] = provider.name }
+    }
+
+    suspend fun saveTranslationApiKey(apiKey: String) {
+        context.settingsDataStore.edit {
+            val trimmed = apiKey.trim()
+            if (trimmed.isEmpty()) {
+                it.remove(Keys.translationApiKey)
+            } else {
+                it[Keys.translationApiKey] = tokenCipher.encrypt(trimmed)
+            }
+        }
+    }
+
     suspend fun saveDiscordAuth(
         token: String,
         username: String,
@@ -286,6 +368,10 @@ class SettingsRepository @Inject constructor(
             it[Keys.saveArtworkLocally] = settings.saveArtworkLocally
             it[Keys.wordByWordLyrics] = settings.wordByWordLyrics
             it[Keys.discordRpcEnabled] = settings.discordRpcEnabled
+            it[Keys.lyricsTranslationEngine] = settings.lyricsTranslationEngine.name
+            it[Keys.lyricsTranslationTargetLang] = settings.lyricsTranslationTargetLang
+            it[Keys.lyricsTranslationDisplayMode] = settings.lyricsTranslationDisplayMode.name
+            it[Keys.customTranslationProvider] = settings.customTranslationProvider.name
         }
     }
 
@@ -468,6 +554,7 @@ class LibraryRepository @Inject constructor(
             trackDao.deleteAllBySource(TrackSource.MEDIA_STORE.name)
         } else {
             val existingAll = trackDao.getAllTracks()
+            val existingByUri = existingAll.associateBy { it.uri }
             val downloadedUris = existingAll
                 .filter { it.source == TrackSource.DOWNLOADED.name }
                 .map { it.uri }
@@ -481,13 +568,14 @@ class LibraryRepository @Inject constructor(
             val orderedScanned = scanned.sortedBy { entity ->
                 if (AudioMetadataSanitizer.hasCopySuffix(entity.filePath ?: entity.title)) 1 else 0
             }
-            val toUpsert = orderedScanned.filter { entity ->
-                if (entity.uri in downloadedUris) return@filter false
-                val k = trackDedupKey(entity.title, entity.artist, entity.filePath)
+            val toUpsert = orderedScanned.mapNotNull { entity ->
+                if (entity.uri in downloadedUris) return@mapNotNull null
+                val merged = mergeScannedTrackWithExisting(entity, existingByUri[entity.uri])
+                val k = trackDedupKey(merged.title, merged.artist, merged.filePath)
                 if (k != "|" && !seenKeys.add(k)) {
-                    false
+                    null
                 } else {
-                    true
+                    merged
                 }
             }
             if (toUpsert.isNotEmpty()) {
@@ -574,7 +662,11 @@ class LibraryRepository @Inject constructor(
         if (tracks.isEmpty()) {
             trackDao.deleteAllBySource(TrackSource.LOCAL_FOLDER.name)
         } else {
-            trackDao.upsertPreservingIds(tracks)
+            val existingByUri = trackDao.getAllTracks().associateBy { it.uri }
+            val merged = tracks.map { entity ->
+                mergeScannedTrackWithExisting(entity, existingByUri[entity.uri])
+            }
+            trackDao.upsertPreservingIds(merged)
             trackDao.deleteBySourceNotInUris(
                 source = TrackSource.LOCAL_FOLDER.name,
                 keepUris = tracks.map { it.uri }

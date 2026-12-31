@@ -43,12 +43,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.BrightnessAuto
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.Folder
@@ -57,13 +59,17 @@ import androidx.compose.material.icons.rounded.HeadsetMic
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.OfflinePin
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.Visibility
@@ -81,8 +87,10 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -91,6 +99,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -128,14 +137,19 @@ import dev.koda.core.designsystem.KodaPolygonShapes
 import dev.koda.core.designsystem.R as DesignR
 import dev.koda.core.designsystem.StaticPolygonShape
 import dev.koda.core.model.AppSettings
+import dev.koda.core.model.CustomTranslationProvider
 import dev.koda.core.model.DiscordRpcStatus
 import dev.koda.core.model.EqualizerState
+import dev.koda.core.model.LyricsTranslationDisplayMode
+import dev.koda.core.model.LyricsTranslationEngine
 import dev.koda.core.model.ThemeMode
 import dev.koda.core.model.WatchedFolder
 import dev.koda.core.playback.AudioEqualizerManager
 import dev.koda.core.playback.PlaybackController
 import dev.koda.data.importer.DiscordRpcManager
 import dev.koda.data.importer.DiscordRpcPayloadBuilder
+import dev.koda.data.importer.LyricsTranslationLanguages
+import dev.koda.data.importer.LyricsTranslator
 import dev.koda.data.importer.sanitizeDiscordWebUserAgent
 import dev.koda.data.library.BackupSummary
 import dev.koda.data.library.DuplicateCleanupResult
@@ -170,8 +184,64 @@ class SettingsViewModel @Inject constructor(
     private val playbackController: PlaybackController,
     private val backupManager: KodaBackupManager,
     private val discordRpcManager: DiscordRpcManager,
+    private val lyricsTranslator: LyricsTranslator,
     val audioEqualizerManager: AudioEqualizerManager
 ) : ViewModel() {
+    val hasTranslationApiKey: StateFlow<Boolean> = settingsRepository.serviceAuth
+        .map { it.translationApiKey.isNotBlank() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+
+    private val _downloadedMlKitModels = MutableStateFlow<Set<String>>(emptySet())
+    val downloadedMlKitModels: StateFlow<Set<String>> = _downloadedMlKitModels.asStateFlow()
+
+    private val _downloadingMlKitLang = MutableStateFlow<String?>(null)
+    val downloadingMlKitLang: StateFlow<String?> = _downloadingMlKitLang.asStateFlow()
+
+    fun setLyricsTranslationEngine(engine: LyricsTranslationEngine) {
+        viewModelScope.launch { settingsRepository.setLyricsTranslationEngine(engine) }
+    }
+
+    fun setLyricsTranslationTargetLang(langCode: String) {
+        viewModelScope.launch { settingsRepository.setLyricsTranslationTargetLang(langCode) }
+    }
+
+    fun setLyricsTranslationDisplayMode(mode: LyricsTranslationDisplayMode) {
+        viewModelScope.launch { settingsRepository.setLyricsTranslationDisplayMode(mode) }
+    }
+
+    fun setCustomTranslationProvider(provider: CustomTranslationProvider) {
+        viewModelScope.launch { settingsRepository.setCustomTranslationProvider(provider) }
+    }
+
+    fun saveTranslationApiKey(apiKey: String) {
+        viewModelScope.launch { settingsRepository.saveTranslationApiKey(apiKey) }
+    }
+
+    fun refreshMlKitModels() {
+        viewModelScope.launch {
+            _downloadedMlKitModels.value = lyricsTranslator.getDownloadedMlKitModels()
+        }
+    }
+
+    suspend fun downloadMlKitModel(langCode: String): Result<Unit> {
+        _downloadingMlKitLang.value = langCode
+        return try {
+            lyricsTranslator.downloadMlKitModel(langCode).also { res ->
+                if (res.isSuccess) {
+                    _downloadedMlKitModels.value = lyricsTranslator.getDownloadedMlKitModels()
+                }
+            }
+        } finally {
+            _downloadingMlKitLang.value = null
+        }
+    }
+
+    fun deleteMlKitModel(langCode: String) {
+        viewModelScope.launch {
+            lyricsTranslator.deleteMlKitModel(langCode)
+            _downloadedMlKitModels.value = lyricsTranslator.getDownloadedMlKitModels()
+        }
+    }
     val discordStatus: StateFlow<DiscordRpcStatus> = discordRpcManager.status
 
     val discordAccount: StateFlow<Pair<Boolean, String>> = settingsRepository.serviceAuth
@@ -245,6 +315,7 @@ class SettingsViewModel @Inject constructor(
                 bassBoostStrength = saved.bassBoostStrength
             )
             refreshSavedArtworkBytes()
+            refreshMlKitModels()
         }
     }
 
@@ -380,7 +451,7 @@ class SettingsViewModel @Inject constructor(
 @Composable
 fun SettingsScreen(
     bottomPadding: Dp,
-    appVersion: String = "1.1.0",
+    appVersion: String = "1.1.1",
     repoUrl: String = "https://github.com/thedreamty/koda",
     isCheckingUpdate: Boolean = false,
     onCheckForUpdates: () -> Unit = {},
@@ -396,6 +467,9 @@ fun SettingsScreen(
     val discordStatus by viewModel.discordStatus.collectAsStateWithLifecycle()
     val discordAccount by viewModel.discordAccount.collectAsStateWithLifecycle()
     val isVerifyingDiscord by viewModel.isVerifyingDiscord.collectAsStateWithLifecycle()
+    val hasTranslationApiKey by viewModel.hasTranslationApiKey.collectAsStateWithLifecycle()
+    val downloadedMlKitModels by viewModel.downloadedMlKitModels.collectAsStateWithLifecycle()
+    val downloadingMlKitLang by viewModel.downloadingMlKitLang.collectAsStateWithLifecycle()
     val (hasDiscordToken, savedDiscordUsername) = discordAccount
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
@@ -412,6 +486,9 @@ fun SettingsScreen(
     var showEqualizer by remember { mutableStateOf(false) }
     var showDiscordWebLogin by remember { mutableStateOf(false) }
     var showDiscordTokenDialog by remember { mutableStateOf(false) }
+    var showTranslationLangDialog by remember { mutableStateOf(false) }
+    var showMlKitModelsSheet by remember { mutableStateOf(false) }
+    var showTranslationKeyDialog by remember { mutableStateOf(false) }
     var selectedLanguage by remember { mutableStateOf(AppLocaleManager.currentLanguage(context)) }
     var pendingDedupBaseRemoved by remember { mutableIntStateOf(0) }
     var pendingDedupExtraCount by remember { mutableIntStateOf(0) }
@@ -435,6 +512,8 @@ fun SettingsScreen(
     val discordConnectedFmt = stringResource(R.string.discord_connected_toast)
     val discordDisconnectedMsg = stringResource(R.string.discord_disconnected_toast)
     val discordAuthFailedMsg = stringResource(R.string.discord_auth_failed_toast)
+    val translationAutoLangLabel = stringResource(R.string.translation_lang_auto)
+    val translationDownloadFailedFmt = stringResource(R.string.translation_download_failed)
 
     val deleteDuplicatesLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult()
@@ -722,6 +801,152 @@ fun SettingsScreen(
                         },
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent)
                     )
+                }
+            }
+
+            item(key = "grp_translation") {
+                SettingsGroup(title = stringResource(R.string.section_lyrics_translation)) {
+                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            SettingIconBadge(Icons.Rounded.Translate)
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Text(
+                                text = stringResource(R.string.translation_engine_label),
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        ExpressiveSegmentedRow(
+                            segments = listOf(
+                                ExpressiveSegment(
+                                    label = stringResource(R.string.translation_engine_online),
+                                    icon = Icons.Rounded.Public,
+                                    selected = settings.lyricsTranslationEngine == LyricsTranslationEngine.ONLINE,
+                                    onClick = { viewModel.setLyricsTranslationEngine(LyricsTranslationEngine.ONLINE) }
+                                ),
+                                ExpressiveSegment(
+                                    label = stringResource(R.string.translation_engine_mlkit),
+                                    icon = Icons.Rounded.OfflinePin,
+                                    selected = settings.lyricsTranslationEngine == LyricsTranslationEngine.MLKIT,
+                                    onClick = { viewModel.setLyricsTranslationEngine(LyricsTranslationEngine.MLKIT) }
+                                ),
+                                ExpressiveSegment(
+                                    label = stringResource(R.string.translation_engine_api),
+                                    icon = Icons.Rounded.Key,
+                                    selected = settings.lyricsTranslationEngine == LyricsTranslationEngine.CUSTOM_API,
+                                    onClick = { viewModel.setLyricsTranslationEngine(LyricsTranslationEngine.CUSTOM_API) }
+                                )
+                            )
+                        )
+                    }
+
+                    GroupDivider()
+                    val currentTargetDisplay = if (settings.lyricsTranslationTargetLang == "auto") {
+                        translationAutoLangLabel
+                    } else {
+                        Locale.forLanguageTag(settings.lyricsTranslationTargetLang)
+                            .getDisplayLanguage(Locale.getDefault())
+                            .replaceFirstChar { it.uppercase() }
+                    }
+                    ListItem(
+                        leadingContent = { SettingIconBadge(Icons.Rounded.Language) },
+                        headlineContent = { Text(stringResource(R.string.translation_target_lang)) },
+                        supportingContent = { Text(currentTargetDisplay) },
+                        modifier = Modifier.clickable { showTranslationLangDialog = true },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                    )
+
+                    GroupDivider()
+                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            SettingIconBadge(Icons.Rounded.Subtitles)
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Text(
+                                text = stringResource(R.string.translation_display_mode),
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        ExpressiveSegmentedRow(
+                            segments = listOf(
+                                ExpressiveSegment(
+                                    label = stringResource(R.string.translation_mode_bilingual),
+                                    selected = settings.lyricsTranslationDisplayMode == LyricsTranslationDisplayMode.BILINGUAL,
+                                    onClick = { viewModel.setLyricsTranslationDisplayMode(LyricsTranslationDisplayMode.BILINGUAL) }
+                                ),
+                                ExpressiveSegment(
+                                    label = stringResource(R.string.translation_mode_only),
+                                    selected = settings.lyricsTranslationDisplayMode == LyricsTranslationDisplayMode.TRANSLATED_ONLY,
+                                    onClick = { viewModel.setLyricsTranslationDisplayMode(LyricsTranslationDisplayMode.TRANSLATED_ONLY) }
+                                )
+                            )
+                        )
+                    }
+
+                    if (settings.lyricsTranslationEngine == LyricsTranslationEngine.MLKIT) {
+                        GroupDivider()
+                        ListItem(
+                            leadingContent = { SettingIconBadge(Icons.Rounded.Download) },
+                            headlineContent = { Text(stringResource(R.string.translation_mlkit_models)) },
+                            supportingContent = {
+                                Text(stringResource(R.string.translation_mlkit_count, downloadedMlKitModels.size))
+                            },
+                            trailingContent = {
+                                FilledTonalButton(onClick = {
+                                    viewModel.refreshMlKitModels()
+                                    showMlKitModelsSheet = true
+                                }) {
+                                    Text(stringResource(R.string.translation_mlkit_manage))
+                                }
+                            },
+                            colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                        )
+                    }
+
+                    if (settings.lyricsTranslationEngine == LyricsTranslationEngine.CUSTOM_API) {
+                        GroupDivider()
+                        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+                            Text(
+                                text = stringResource(R.string.translation_api_provider),
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            ExpressiveSegmentedRow(
+                                segments = listOf(
+                                    ExpressiveSegment(
+                                        label = "DeepL",
+                                        selected = settings.customTranslationProvider == CustomTranslationProvider.DEEPL,
+                                        onClick = { viewModel.setCustomTranslationProvider(CustomTranslationProvider.DEEPL) }
+                                    ),
+                                    ExpressiveSegment(
+                                        label = "Gemini",
+                                        selected = settings.customTranslationProvider == CustomTranslationProvider.GEMINI,
+                                        onClick = { viewModel.setCustomTranslationProvider(CustomTranslationProvider.GEMINI) }
+                                    ),
+                                    ExpressiveSegment(
+                                        label = "OpenAI",
+                                        selected = settings.customTranslationProvider == CustomTranslationProvider.OPENAI,
+                                        onClick = { viewModel.setCustomTranslationProvider(CustomTranslationProvider.OPENAI) }
+                                    )
+                                )
+                            )
+                        }
+                        GroupDivider()
+                        ListItem(
+                            leadingContent = { SettingIconBadge(Icons.Rounded.Key) },
+                            headlineContent = { Text(stringResource(R.string.translation_api_key)) },
+                            supportingContent = {
+                                Text(
+                                    stringResource(
+                                        if (hasTranslationApiKey) R.string.translation_api_key_saved
+                                        else R.string.translation_api_key_missing
+                                    )
+                                )
+                            },
+                            modifier = Modifier.clickable { showTranslationKeyDialog = true },
+                            colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                        )
+                    }
                 }
             }
 
@@ -1031,6 +1256,183 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+
+    if (showTranslationLangDialog) {
+        AlertDialog(
+            onDismissRequest = { showTranslationLangDialog = false },
+            title = { Text(stringResource(R.string.translation_target_lang)) },
+            text = {
+                Column {
+                    LyricsTranslationLanguages.selectableTargets.forEach { code ->
+                        val label = if (code == "auto") {
+                            translationAutoLangLabel
+                        } else {
+                            Locale.forLanguageTag(code)
+                                .getDisplayLanguage(Locale.getDefault())
+                                .replaceFirstChar { it.uppercase() }
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    viewModel.setLyricsTranslationTargetLang(code)
+                                    showTranslationLangDialog = false
+                                }
+                                .padding(vertical = 6.dp)
+                        ) {
+                            RadioButton(
+                                selected = settings.lyricsTranslationTargetLang == code,
+                                onClick = {
+                                    viewModel.setLyricsTranslationTargetLang(code)
+                                    showTranslationLangDialog = false
+                                }
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(label, style = MaterialTheme.typography.bodyLarge)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showTranslationLangDialog = false }) {
+                    Text(stringResource(DesignR.string.action_close))
+                }
+            }
+        )
+    }
+
+    if (showMlKitModelsSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showMlKitModelsSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ) {
+            Text(
+                text = stringResource(R.string.translation_mlkit_models),
+                style = MaterialTheme.typography.titleLarge,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
+            )
+            LazyColumn(
+                contentPadding = PaddingValues(bottom = 24.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                items(
+                    count = LyricsTranslationLanguages.mlKitDownloadable.size,
+                    key = { LyricsTranslationLanguages.mlKitDownloadable[it] }
+                ) { idx ->
+                    val code = LyricsTranslationLanguages.mlKitDownloadable[idx]
+                    val displayName = Locale.forLanguageTag(code)
+                        .getDisplayLanguage(Locale.getDefault())
+                        .replaceFirstChar { it.uppercase() }
+                    val isDownloaded = code in downloadedMlKitModels
+                    val isDownloading = downloadingMlKitLang == code
+                    ListItem(
+                        headlineContent = { Text("$displayName (${code.uppercase()})") },
+                        leadingContent = {
+                            if (isDownloaded) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CheckCircle,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.Translate,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        },
+                        trailingContent = {
+                            when {
+                                isDownloading -> CircularProgressIndicator(
+                                    modifier = Modifier.size(22.dp),
+                                    strokeWidth = 2.dp
+                                )
+                                isDownloaded -> IconButton(
+                                    onClick = { viewModel.deleteMlKitModel(code) }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DeleteOutline,
+                                        contentDescription = stringResource(DesignR.string.action_delete)
+                                    )
+                                }
+                                else -> IconButton(
+                                    enabled = downloadingMlKitLang == null,
+                                    onClick = {
+                                        scope.launch {
+                                            viewModel.downloadMlKitModel(code).onFailure { err ->
+                                                snackbarHostState.showSnackbar(
+                                                    translationDownloadFailedFmt.format(err.message ?: "error")
+                                                )
+                                            }
+                                        }
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Download,
+                                        contentDescription = stringResource(R.string.translation_mlkit_manage)
+                                    )
+                                }
+                            }
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    if (showTranslationKeyDialog) {
+        var keyInput by remember { mutableStateOf("") }
+        var showKey by remember { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { showTranslationKeyDialog = false },
+            title = { Text(stringResource(R.string.translation_api_key)) },
+            text = {
+                OutlinedTextField(
+                    value = keyInput,
+                    onValueChange = { keyInput = it },
+                    singleLine = true,
+                    label = { Text(stringResource(R.string.translation_api_key_hint)) },
+                    visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showKey = !showKey }) {
+                            Icon(
+                                imageVector = if (showKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                contentDescription = null
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            dismissButton = {
+                if (hasTranslationApiKey) {
+                    TextButton(onClick = {
+                        viewModel.saveTranslationApiKey("")
+                        showTranslationKeyDialog = false
+                    }) {
+                        Text(stringResource(DesignR.string.action_delete))
+                    }
+                } else {
+                    TextButton(onClick = { showTranslationKeyDialog = false }) {
+                        Text(stringResource(DesignR.string.action_cancel))
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = keyInput.isNotBlank(),
+                    onClick = {
+                        viewModel.saveTranslationApiKey(keyInput)
+                        showTranslationKeyDialog = false
+                    }
+                ) {
+                    Text(stringResource(DesignR.string.action_save))
+                }
+            }
+        )
     }
 
     if (showEqualizer) {

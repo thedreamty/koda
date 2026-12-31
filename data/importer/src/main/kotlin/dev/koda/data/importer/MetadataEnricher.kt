@@ -121,13 +121,28 @@ object LrcParser {
         return words.filter { it.text.isNotEmpty() }
     }
 
+    fun hasDegenerateTimestamps(raw: String?): Boolean {
+        if (raw.isNullOrBlank()) return false
+        val timestamps = mutableListOf<Long>()
+        for (rawLine in raw.lineSequence()) {
+            val line = rawLine.replace("\uFEFF", "").trim()
+            if (line.isEmpty()) continue
+            val matches = timeTagRegex.findAll(line).toList()
+            if (matches.isEmpty()) continue
+            val plainText = line.replace(timeTagRegex, "").replace(wordTagRegex, "").trim()
+            if (plainText.isEmpty()) continue
+            matches.forEach { timestamps.add(parseTimestampMs(it)) }
+        }
+        return timestamps.size >= 2 && (timestamps.none { it > 0L } || timestamps.distinct().size < 2)
+    }
+
     fun parse(raw: String?): ParsedLyrics? {
         if (raw.isNullOrBlank()) return null
         val synced = mutableListOf<LyricLine>()
         val plain = mutableListOf<LyricLine>()
 
         for (rawLine in raw.lineSequence()) {
-            val line = rawLine.trim()
+            val line = rawLine.replace("\uFEFF", "").trim()
             if (line.isEmpty()) continue
             val matches = timeTagRegex.findAll(line).toList()
             if (matches.isNotEmpty()) {
@@ -154,7 +169,17 @@ object LrcParser {
         }
 
         return when {
-            synced.isNotEmpty() -> ParsedLyrics(isSynced = true, lines = synced.sortedBy { it.timeMs ?: 0L })
+            synced.isNotEmpty() -> {
+                val distinctTimes = synced.mapNotNull { it.timeMs }.distinct()
+                if (synced.size >= 2 && (distinctTimes.size < 2 || distinctTimes.all { it <= 0L })) {
+                    ParsedLyrics(
+                        isSynced = false,
+                        lines = synced.map { LyricLine(timeMs = null, text = it.text, words = emptyList()) }
+                    )
+                } else {
+                    ParsedLyrics(isSynced = true, lines = synced.sortedBy { it.timeMs ?: 0L })
+                }
+            }
             plain.isNotEmpty() -> ParsedLyrics(isSynced = false, lines = plain)
             else -> null
         }
