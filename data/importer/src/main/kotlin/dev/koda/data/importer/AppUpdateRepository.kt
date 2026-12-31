@@ -1,5 +1,6 @@
 package dev.koda.data.importer
 
+import android.os.Build
 import dev.koda.core.model.AppUpdateInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -60,7 +61,38 @@ object GitHubReleaseParser {
         return false
     }
 
-    fun parseLatestRelease(rawJson: String): AppUpdateInfo? {
+    private val knownAbiTokens = listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
+
+    fun selectBestApkAsset(
+        assets: List<JsonObject>,
+        supportedAbis: List<String>
+    ): JsonObject? {
+        val apkAssets = assets.filter { obj ->
+            val name = obj["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            name.endsWith(".apk", ignoreCase = true)
+        }
+        if (apkAssets.isEmpty()) return null
+
+        for (abi in supportedAbis) {
+            val token = abi.trim().lowercase()
+            if (token.isEmpty()) continue
+            val match = apkAssets.firstOrNull { obj ->
+                val name = obj["name"]?.jsonPrimitive?.contentOrNull.orEmpty().lowercase()
+                name.contains(token)
+            }
+            if (match != null) return match
+        }
+
+        return apkAssets.firstOrNull { obj ->
+            val name = obj["name"]?.jsonPrimitive?.contentOrNull.orEmpty().lowercase()
+            name.contains("universal") || knownAbiTokens.none { name.contains(it) }
+        } ?: apkAssets.firstOrNull()
+    }
+
+    fun parseLatestRelease(
+        rawJson: String,
+        supportedAbis: List<String> = emptyList()
+    ): AppUpdateInfo? {
         return try {
             val root = json.parseToJsonElement(rawJson).jsonObject
             val tag = root["tag_name"]?.jsonPrimitive?.contentOrNull?.trim()
@@ -74,11 +106,8 @@ object GitHubReleaseParser {
             val title = root["name"]?.jsonPrimitive?.contentOrNull?.trim()
                 ?.takeIf { it.isNotEmpty() } ?: tag
             val body = root["body"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-            val assets = root["assets"] as? JsonArray
-            val apkAsset = assets?.mapNotNull { it as? JsonObject }?.firstOrNull { obj ->
-                val name = obj["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                name.endsWith(".apk", ignoreCase = true)
-            }
+            val assets = (root["assets"] as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
+            val apkAsset = selectBestApkAsset(assets, supportedAbis)
             val rawApkUrl = apkAsset?.get("browser_download_url")?.jsonPrimitive?.contentOrNull?.trim()
             val apkUrl = rawApkUrl?.takeIf { isTrustedGitHubUrl(it) }
             val apkSize = apkAsset?.get("size")?.jsonPrimitive?.longOrNull ?: 0L
@@ -124,7 +153,10 @@ class AppUpdateRepository @Inject constructor(
                             IllegalStateException("GitHub returned HTTP ${resp.code}")
                         )
                     }
-                    val info = GitHubReleaseParser.parseLatestRelease(resp.body?.string().orEmpty())
+                    val info = GitHubReleaseParser.parseLatestRelease(
+                        resp.body?.string().orEmpty(),
+                        Build.SUPPORTED_ABIS.toList()
+                    )
                     if (info != null && GitHubReleaseParser.isNewerVersion(info.versionTag, currentVersion)) {
                         Result.success(info)
                     } else {

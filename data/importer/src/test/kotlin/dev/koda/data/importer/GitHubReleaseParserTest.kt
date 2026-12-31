@@ -80,6 +80,56 @@ class GitHubReleaseParserTest {
     }
 
     @Test
+    fun parseLatestRelease_selectsMatchingAbiApkWhenMultipleExist() {
+        val raw = """
+            {
+              "tag_name": "v1.1.1",
+              "name": "Koda 1.1.1",
+              "html_url": "https://github.com/thedreamty/koda/releases/tag/v1.1.1",
+              "assets": [
+                {"name": "koda-v1.1.1-universal.apk", "browser_download_url": "https://github.com/thedreamty/koda/releases/download/v1.1.1/koda-v1.1.1-universal.apk", "size": 70000000},
+                {"name": "koda-v1.1.1-arm64-v8a.apk", "browser_download_url": "https://github.com/thedreamty/koda/releases/download/v1.1.1/koda-v1.1.1-arm64-v8a.apk", "size": 24000000},
+                {"name": "koda-v1.1.1-armeabi-v7a.apk", "browser_download_url": "https://github.com/thedreamty/koda/releases/download/v1.1.1/koda-v1.1.1-armeabi-v7a.apk", "size": 21000000}
+              ]
+            }
+        """.trimIndent()
+        val arm64 = GitHubReleaseParser.parseLatestRelease(raw, listOf("arm64-v8a", "armeabi-v7a"))
+        assertEquals(
+            "https://github.com/thedreamty/koda/releases/download/v1.1.1/koda-v1.1.1-arm64-v8a.apk",
+            arm64?.apkDownloadUrl
+        )
+        assertEquals(24_000_000L, arm64?.apkSizeBytes)
+
+        val arm32 = GitHubReleaseParser.parseLatestRelease(raw, listOf("armeabi-v7a"))
+        assertEquals(
+            "https://github.com/thedreamty/koda/releases/download/v1.1.1/koda-v1.1.1-armeabi-v7a.apk",
+            arm32?.apkDownloadUrl
+        )
+        assertEquals(21_000_000L, arm32?.apkSizeBytes)
+    }
+
+    @Test
+    fun parseLatestRelease_fallsBackToUniversalWhenAbiNotProvided() {
+        val raw = """
+            {
+              "tag_name": "v1.1.1",
+              "name": "Koda 1.1.1",
+              "html_url": "https://github.com/thedreamty/koda/releases/tag/v1.1.1",
+              "assets": [
+                {"name": "koda-v1.1.1-arm64-v8a.apk", "browser_download_url": "https://github.com/thedreamty/koda/releases/download/v1.1.1/koda-v1.1.1-arm64-v8a.apk", "size": 24000000},
+                {"name": "koda-v1.1.1-universal.apk", "browser_download_url": "https://github.com/thedreamty/koda/releases/download/v1.1.1/koda-v1.1.1-universal.apk", "size": 70000000}
+              ]
+            }
+        """.trimIndent()
+        val info = GitHubReleaseParser.parseLatestRelease(raw, listOf("x86_64"))
+        assertEquals(
+            "https://github.com/thedreamty/koda/releases/download/v1.1.1/koda-v1.1.1-universal.apk",
+            info?.apkDownloadUrl
+        )
+        assertEquals(70_000_000L, info?.apkSizeBytes)
+    }
+
+    @Test
     fun parseLatestRelease_returnsNullOnMissingTag() {
         assertNull(GitHubReleaseParser.parseLatestRelease("""{"name":"no tag"}"""))
     }

@@ -36,6 +36,18 @@ android {
         versionName = "1.1.1"
     }
 
+    val enableAbiSplits = project.findProperty("kodaSplitApks")?.toString()?.toBoolean() == true
+    if (enableAbiSplits) {
+        splits {
+            abi {
+                isEnable = true
+                reset()
+                include("arm64-v8a", "armeabi-v7a")
+                isUniversalApk = true
+            }
+        }
+    }
+
     signingConfigs {
         if (!releaseStorePath.isNullOrBlank() &&
             !releaseStorePassword.isNullOrBlank() &&
