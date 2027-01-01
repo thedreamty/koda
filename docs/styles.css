@@ -284,9 +284,9 @@ button:disabled {
   display: inline-flex;
   align-items: center;
   background-color: var(--surface);
-  border: 1px solid var(--border-control);
+  border: 0;
   border-radius: var(--radius-pill);
-  padding: 2px;
+  padding: 3px;
 }
 
 .lang-btn {
@@ -349,7 +349,7 @@ button:disabled {
 
 .mobile-nav-inner {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   padding: 10px 12px 14px;
   gap: 6px;
 }
@@ -357,14 +357,15 @@ button:disabled {
 .mobile-nav-inner a {
   display: flex;
   align-items: center;
-  gap: 8px;
+  justify-content: center;
+  gap: 6px;
   min-height: 44px;
-  padding-inline: 12px;
+  padding-inline: 8px;
   border-radius: var(--radius-sm);
   text-decoration: none;
   color: var(--text);
   background: var(--surface);
-  font-size: 0.92rem;
+  font-size: 0.88rem;
   font-weight: 600;
 }
 
