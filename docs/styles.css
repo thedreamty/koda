@@ -153,10 +153,7 @@ button:disabled {
   max-width: 100%;
   margin-inline: auto;
   background: var(--bg);
-  border-bottom: 1px solid var(--border);
-  border-left: 1px solid transparent;
-  border-right: 1px solid transparent;
-  border-top: 1px solid transparent;
+  border: 1px solid transparent;
   border-radius: 0;
   transition:
     max-width 320ms var(--ease-m3),
